@@ -2,7 +2,7 @@
 
 Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.2.5 ist abgeschlossen** (Tag `v2.2.5`, Merge-Commit `746c170`), davor **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.2.5 brachte das Reaktionstraining als vierten Trainingsmodus. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
+**Status:** Version **2.3.0 ist abgeschlossen** (Tag `v2.3.0`, Merge-Commit `2e40c11`), davor **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.3.0 stabilisierte die vier Trainingsprogramme und führte den Zielbereich ein. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
 
 ## Leitlinien
 
@@ -11,6 +11,23 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Vor jeder Änderung Regressionstest, eigener Branch/PR, Review, messbare Abnahme; Datenbankmigrationen mit Backup und Migrationsprüfung.
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
+
+## Status nach 2.3.0
+
+### 2.3.0 – Abgeschlossen (Stabilisierung und Zielbereich)
+
+- ✔ **Stabilisierung der Trainingsprogramme:** Eine Einheit (Session, Distanzsimulation, Fangschuss, Reaktionstraining) lässt sich auch bei einem Datenbank-Schreibfehler beenden; die Ergebnisse bleiben sichtbar, die Statusleiste meldet „Speichern fehlgeschlagen“. Treffer, deren Kamerabild vor dem Start oder Ende einer Einheit liegt, werden nicht der nächsten Einheit zugeordnet. Nachgewiesen per Test: nie zwei Programme gleichzeitig, jedes Programm nach Abbruch oder Fehler ohne Neustart startbar, keine zweite Kamera-Instanz, Auflösungswechsel in allen vier Programmen gesperrt, Daten und Einstellungen bleiben erhalten, Datenbank aus 2.2.5 unverändert
+- ✔ **Verbesserte Fehlerbehandlung:** Unerwartete Fehler und Datenbankfehler der API antworten als lesbare Meldung (HTTP 500 als JSON); die Qt-Oberfläche behandelt HTTP 400/403/409/500, fehlendes oder unvollständiges JSON und einen nicht antwortenden Dienst kontrolliert, behält den letzten gültigen Zustand und zeigt die Ursache (damit ist der offene Punkt UI-01 aus 2.0.2 abgeschlossen). Eine unlesbare Datenbankdatei wird beim Start beiseitegelegt statt den Start zu verhindern. Ein Abbruch des Reaktionstrainings beim Tonstart spielt keinen Ton mehr nach und meldet keinen Audiofehler
+- ✔ **Zielbereich in allen vier Programmen:** Nur Treffer im Zielbereich (Rechteck um die Ziele, das Blatt bzw. die Zonen, plus Rand) werden gewertet; Treffer außerhalb (Spiegelungen) sind nur Testtreffer, Fehlschüsse im Randbereich zählen wie bisher. Der Zielbereich ist **fest: 25 % Rand, mindestens 5 % der Bildgröße**; im Reaktionstraining sind Fehlstarts auf ihn begrenzt
+- ✔ **Konfigurierbare Rahmenanzeige:** Der Zielbereich erscheint als gestrichelter Rahmen in der Kameravorschau; Anzeige, Farbe, Deckkraft, Linienstärke und Strichmuster sind einstellbar (`area_frame_show`, `area_frame_color`, `area_frame_alpha`, `area_frame_width`, `area_frame_style`; Qt-Karte „Anzeige Zielbereichsrahmen“). Die fünf Parameter beeinflussen **ausschließlich die Darstellung**; Zielbereich, Erkennung, Schusszählung und Wertung bleiben bei ausgeblendetem Rahmen gleich
+- 556 automatisierte Tests lokal (vorher 452; **keine CI**); Praxistest durch den Anwender abgeschlossen und abgenommen
+
+### Offene Einschränkungen nach 2.3.0
+
+- **Speicherfehler:** Nach einem Datenbank-Schreibfehler sind die Ergebnisse der betroffenen Einheit nur im Speicher und können beim Beenden von LaserGun verloren gehen
+- **Zielbereich:** Ein Schuss, der weiter als der Rand neben Ziel oder Blatt landet, zählt nicht als Fehlschuss (wird ignoriert); der Zielbereich ist nicht einstellbar. Nach dem Startsignal des Reaktionstrainings zählt weiter der erste Treffer, auch weit daneben; eine Spiegelung im Zielbereich kann gezählt werden
+- **Reaktionszeit:** anwendungsseitig, nicht unabhängig kalibriert (siehe unten)
+- Die Einschränkungen der Erkennung (Spiegelungen im Zielbereich, gesättigte Fläche, helle Raumbeleuchtung) bestehen weiter
 
 ## Status nach 2.2.5
 
