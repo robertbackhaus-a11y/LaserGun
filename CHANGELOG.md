@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.2 – 2026-10-11
+Technische Absicherung. Trainingsprogramme, Scheiben, Wertung, Erkennung, Datenbankformat und API-Antworten gültiger Anfragen sind unverändert.
+- **Sicherheit:** Schreibende Browser-Anfragen werden nur noch vom eigenen Ursprung angenommen (Host- und Origin-Prüfung, `application/json`, strikt geparstes JSON ohne NaN/Infinity, Größenlimit). Das schützt vor fremden Webseiten im Browser und vor DNS-Rebinding. Weitere DNS-Namen für den LAN-Betrieb über die Umgebungsvariable `LASERGUN_ALLOWED_HOSTS`. Qt-Oberfläche, Zuschauer/Fernbedienung und Passwortlogik bleiben unverändert
+- **Kamera:** Unerwartete Fehler im Kamera-Thread werden mit Stacktrace protokolliert, die Kamera wird freigegeben und nach wachsender Pause (1 s bis 30 s) neu geöffnet; nach einem Stopp-Timeout wird dasselbe Gerät nie ein zweites Mal geöffnet. Fehler in Treffer- und Belichtungs-Callbacks stehen im Protokoll statt nur auf der Konsole
+- **Zustand und Sperren:** `/api/state` und der Sessionstart halten die gemeinsame Sperre nur noch kurz (Antwortaufbau, Netzadressen und Schnappschuss-Schreiben laufen außerhalb); Treffer aus dem Kamera-Thread warten nicht mehr darauf. `/api/state` ist unverändert
+- **Einstellungen:** `data/settings.json` wird atomar geschrieben (temporäre Datei, `fsync`, `os.replace`) und mit einer Sicherung `settings.json.bak` abgesichert. Eine beschädigte Datei wird protokolliert, als `settings.json.corrupt-<Zeit>` gesichert und nicht mehr stillschweigend durch Standardwerte ersetzt; Speicherfehler werden gemeldet
+- **Eingabevalidierung:** Ungültige Eingaben ergeben HTTP 400 mit Meldung statt 500 (u. a. `/api/fit`, `/api/session/start`, Kalibrierung, `/sim/pdf`, `/game/pdf`). Kollineare Zielpunkte und entartete Kalibrierecken werden abgewiesen. Bestehende Begrenzungen (Schusszahl, Kaliber, Schwellen) bleiben
+- **Qt-Verlauf:** Löschen von Sessions und Serien verlangt eine Bestätigung mit Angabe der Einheit (wie die Weboberfläche)
+- **Tests:** Erste automatisierte Regressionstests (295, Python-Standardbibliothek, ohne Kamera), siehe README „Tests“
+- **Dokumentation:** `ROADMAP.md`
+
 ## 2.0.1 – 2026-10-01
 - **Installer Linux:** installiert die von Qt 6.5+ benötigte Systembibliothek `libxcb-cursor` (sonst startet die Desktop-Oberfläche unter X11 nicht)
 

@@ -98,6 +98,16 @@ Unverschlüsseltes HTTP – nur im eigenen Netz nutzen. Freigabe aus = andere Ge
 
 Zum Schutz vor fremden Webseiten und DNS-Rebinding akzeptiert die Weboberfläche nur Anfragen an `localhost`, IP-Adressen und den Rechnernamen (auch `<name>.local`). Weitere DNS-Namen (z. B. `trainingspc.fritz.box`) in der Umgebungsvariablen `LASERGUN_ALLOWED_HOSTS` eintragen (kommagetrennt). Schreibende Browser-Anfragen müssen vom selben Ursprung stammen und `application/json` verwenden.
 
+## Tests
+
+Regressionstests (Python-Standardbibliothek `unittest`, keine Kamera und keine Netzfreigabe nötig):
+
+```
+python -m unittest discover -s tests -t . -v
+```
+
+Voraussetzung ist eine Python-Umgebung mit den Paketen aus `requirements.txt`. Die Tests laufen gegen eine temporäre Kopie der Quellen und berühren nie `data/`. Die Qt-Tests nutzen `QT_QPA_PLATFORM=offscreen` und werden ohne PySide6 übersprungen.
+
 ## Lizenz
 
 Copyright © 2026 Christian Holz.
