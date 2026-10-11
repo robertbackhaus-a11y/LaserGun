@@ -27,8 +27,8 @@ os.chdir(BASE)
 sys.path.insert(0, str(BASE))
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal  # noqa: E402
-from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QImage,  # noqa: E402
-                           QPainter, QPen, QPolygonF)
+from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence,  # noqa: E402
+                           QPainter, QPen, QPolygonF, QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,  # noqa: E402
                                QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
@@ -1221,6 +1221,325 @@ class GameMode:
             draw_shot(p, r, s, i == len(shots) - 1, col.get(s["zone"], C["acc"]))
 
 
+class DrillMode:
+    """Reaktion: Zonen auf der echten Scheibe aufziehen, Zufalls-Startsignal, Zeit bis zum Treffer."""
+    ZCOL = {"A": C["good"], "C": C["yel"], "D": C["orange"]}
+
+    def __init__(self, w):
+        self.w = w
+        self.zones, self.cur, self.cls = [], [], "D"
+        # Einstellungen
+        self.setup, L = card("Reaktion (Zufalls-Startsignal)")
+        self.dist = QComboBox()
+        for d in core.drillmod.DISTANCES:
+            self.dist.addItem(f"{d} m", d)
+        L.addLayout(hrow(lab("Distanz"), self.dist, stretch=[1, 0]))
+        L.addWidget(lab("Trefferzonen auf der aufgehängten Scheibe aufziehen: Klasse wählen, Eckpunkte anklicken, "
+                        "„Zone abschließen“. Vorrang A vor C vor D – Reihenfolge egal."))
+        self.cgroup = QButtonGroup(self.setup)
+        cb = []
+        for k, txt in (("A", "A  +0"), ("C", "C  +0,5"), ("D", "D  +1,5")):
+            b = btn(txt, checkable=True)
+            b.setProperty("cls", k)
+            b.setStyleSheet(f"QPushButton:checked {{ background:{self.ZCOL[k]}; color:#000; border-color:{self.ZCOL[k]}; }}")
+            self.cgroup.addButton(b)
+            cb.append(b)
+        self.cgroup.buttonClicked.connect(lambda b: self.set_cls(b.property("cls")))
+        L.addLayout(hrow(*cb))
+        self.hint = lab()
+        L.addWidget(self.hint)
+        L.addLayout(hrow(btn("Punkt zurück", self.undo), btn("Zone abschließen", self.finish_zone, primary=True)))
+        self.zlist = QListWidget()
+        self.zlist.setMaximumHeight(100)
+        L.addWidget(self.zlist)
+        L.addLayout(hrow(btn("Zone löschen", self.del_zone), btn("Letzte", self.load_last), btn("Alle weg", self.clear)))
+        self.dmin, self.dmax, self.tout, self.pause = (QDoubleSpinBox(), QDoubleSpinBox(), QDoubleSpinBox(),
+                                                       QDoubleSpinBox())
+        for sp, lo, hi in ((self.dmin, 0.5, 20), (self.dmax, 0.5, 30), (self.tout, 1, 15), (self.pause, 1, 15)):
+            sp.setRange(lo, hi)
+            sp.setSingleStep(0.5)
+            sp.setDecimals(1)
+            sp.setSuffix(" s")
+        L.addLayout(hrow(lab("Signal nach"), self.dmin, lab("bis"), self.dmax, stretch=[0, 1, 0, 1]))
+        L.addLayout(hrow(lab("Zeitlimit je Schuss"), self.tout, stretch=[1, 0]))
+        L.addLayout(hrow(lab("Pause zwischen Runden"), self.pause, stretch=[1, 0]))
+        self.n = QSpinBox()
+        self.n.setRange(1, 100)
+        L.addLayout(hrow(lab("Schuss/Serie"), self.n, stretch=[1, 0]))
+        self.pen = {}
+        for k in ("A", "C", "D", "miss"):
+            sp = QDoubleSpinBox()
+            sp.setRange(0, 30)
+            sp.setSingleStep(0.5)
+            sp.setDecimals(1)
+            sp.setSuffix(" s")
+            self.pen[k] = sp
+        L.addWidget(lab("Strafzeit je Zone"))
+        L.addLayout(hrow(lab("A"), self.pen["A"], lab("C"), self.pen["C"], stretch=[0, 1, 0, 1]))
+        L.addLayout(hrow(lab("D"), self.pen["D"], lab("Fehl"), self.pen["miss"], stretch=[0, 1, 0, 1]))
+        self.comp = QSpinBox()
+        self.comp.setRange(-500, 500)
+        self.comp.setSuffix(" ms")
+        L.addLayout(hrow(lab("Zusätzlicher Zeitausgleich"), self.comp, stretch=[1, 0]))
+        self.timing = lab()
+        L.addWidget(self.timing)
+        L.addWidget(btn("Ton testen", self.test_beep))
+        self.bstart = btn("Serie starten  (Leertaste)", self.start, primary=True)
+        L.addWidget(self.bstart)
+        self.err = lab("", "err")
+        L.addWidget(self.err)
+        # Lauf
+        self.run, L = card("Reaktion läuft")
+        self.phase = lab("Bereit …", "big")
+        L.addWidget(self.phase)
+        self.k_round, self.k_last = kv(L, "Runde"), kv(L, "Letzter Schuss")
+        self.k_mean, self.k_best, self.k_tot = kv(L, "Ø Reaktion"), kv(L, "Bestzeit"), kv(L, "Ø Gesamt (inkl. Strafe)")
+        self.k_cnt, self.k_early = kv(L, "A / C / D / Fehl"), kv(L, "Fehlstarts")
+        self.shots = lab("", "shots")
+        L.addWidget(self.shots)
+        L.addWidget(btn("Serie abbrechen  (Esc)", self.stop, primary=True))
+        # Ergebnis
+        self.res, L = card("Ergebnis Reaktion")
+        self.r_title = lab()
+        L.addWidget(self.r_title)
+        self.r_mean = lab("–", "big")
+        L.addWidget(self.r_mean)
+        self.r_best, self.r_med, self.r_sd = kv(L, "Bestzeit"), kv(L, "Median"), kv(L, "Streuung (σ)")
+        self.r_tot, self.r_sum = kv(L, "Ø Gesamt (inkl. Strafe)"), kv(L, "Summe Gesamtzeit")
+        self.r_cnt, self.r_early = kv(L, "A / C / D / Fehl"), kv(L, "Fehlstarts")
+        self.r_list = lab("", "shots")
+        L.addWidget(self.r_list)
+        self.r_info = lab()
+        L.addWidget(self.r_info)
+        self.r_err = lab("", "err")
+        L.addWidget(self.r_err)
+        L.addWidget(btn("Nächste Serie  (Leertaste)", self.again, primary=True))
+        L.addWidget(btn("Zonen / Einstellungen", self.back))
+        self.set_cls("D")
+
+    def cards(self):
+        return [self.setup, self.run, self.res]
+
+    def init(self, s):
+        set_combo(self.dist, int(round(s.get("drill_distance", 3))))
+        self.dmin.setValue(float(s.get("drill_dmin", 2)))
+        self.dmax.setValue(float(s.get("drill_dmax", 5)))
+        self.tout.setValue(float(s.get("drill_timeout", 4)))
+        self.pause.setValue(float(s.get("drill_pause", 3)))
+        self.n.setValue(int(s.get("drill_n", 10)))
+        pen = dict(core.drillmod.PEN_DEFAULT, **(s.get("drill_pen") or {}))
+        for k, sp in self.pen.items():
+            sp.setValue(float(pen[k]))
+        self.comp.setValue(int(s.get("drill_comp_ms", 0)))
+        if not self.zones and s.get("drill_zones"):
+            self.zones = [dict(z) for z in s["drill_zones"]]
+        self.refresh()
+
+    def enter(self):
+        self.refresh()
+
+    def set_cls(self, k):
+        self.cls = k
+        for b in self.cgroup.buttons():
+            b.setChecked(b.property("cls") == k)
+        self.refresh()
+
+    def click(self, x, y):
+        self.cur.append([x, y])
+        self.refresh()
+
+    def undo(self):
+        if self.cur:
+            self.cur.pop()
+        self.refresh()
+
+    def finish_zone(self):
+        if len(self.cur) < 3:
+            self.err.setText("Mindestens 3 Punkte je Zone (Rechteck: 4 Ecken).")
+            return False
+        self.zones.append({"cls": self.cls, "points": self.cur})
+        self.cur = []
+        self.err.setText("")
+        self.refresh()
+        return True
+
+    def del_zone(self):
+        i = self.zlist.currentRow()
+        if 0 <= i < len(self.zones):
+            self.zones.pop(i)
+        self.refresh()
+
+    def load_last(self):
+        z = (self.w.state or {}).get("settings", {}).get("drill_zones") or core.settings.get("drill_zones") or []
+        self.zones, self.cur = [dict(x) for x in z], []
+        self.err.setText("" if z else "Keine gespeicherten Zonen.")
+        self.refresh()
+
+    def clear(self):
+        self.zones, self.cur = [], []
+        self.refresh()
+
+    def refresh(self):
+        self.hint.setText(f"Zone {self.cls}: Punkte im Bild klicken – aktuell {len(self.cur)}. "
+                          f"Gesamt {len(self.zones)} Zone(n).")
+        self.zlist.clear()
+        for i, z in enumerate(self.zones):
+            self.zlist.addItem(f"{i + 1}. Zone {z['cls']} · {len(z['points'])} Punkte")
+        cam = (self.w.state or {}).get("camera", {})
+        s = (self.w.state or {}).get("settings", core.settings)
+        exp = 0 if s.get("auto_exposure") else int(s.get("exposure", 0)) / 20
+        fps = cam.get("fps") or 0
+        res = f"Bildabstand {1000 / fps:.0f} ms ({fps:.0f} fps)" if fps else "Bildabstand von der Bildrate abhängig"
+        self.timing.setText(
+            f"Anwendungsseitige Zeitmessung, nicht kalibriert: Startsignal → Zeitpunkt, zu dem die Kamera das Bild mit dem "
+            f"Laserpunkt geliefert hat, abzüglich halber Belichtung ({exp:.0f} ms){' und Ausgleich' if self.comp.value() else ''}. "
+            f"{res}. Verzögerungen von Kamera, Treiber und Lautsprecher sind nicht enthalten und lassen sich nur über den "
+            f"Zeitausgleich berücksichtigen.")
+        self.w.update_draw()
+
+    def body(self):
+        return {"zones": self.zones, "distance": self.dist.currentData(), "n": self.n.value(),
+                "dmin": self.dmin.value(), "dmax": self.dmax.value(), "timeout": self.tout.value(),
+                "pause": self.pause.value(), "comp_ms": self.comp.value(),
+                "pen": {k: sp.value() for k, sp in self.pen.items()}}
+
+    def test_beep(self):
+        r = POST("/api/drill/beep")
+        self.err.setText(r.get("error", ""))
+        if r.get("ok"):
+            self.timing.setText(f"Ton: {r['audio']} · Ausgabelatenz {r['latency_ms']} ms · geschätzte Unsicherheit des "
+                                f"Startzeitpunkts ± {r['uncertainty_ms']} ms (Schätzwert, nicht gemessen)"
+                                + ("" if r["audio"] == "präzise" else " – sounddevice fehlt, Systemplayer mit geschätzter Latenz"))
+
+    def start(self):
+        if self.cur and not self.finish_zone():
+            return
+        r = POST("/api/drill/start", self.body())
+        if r.get("error"):
+            self.err.setText(r["error"])
+            self.w.set_mode("drillsetup")
+            return
+        self.err.setText("")
+        self.w.last_hit = 0
+        self.w.set_mode("drillrun")
+
+    def stop(self):
+        POST("/api/drill/stop")
+
+    def again(self):
+        POST("/api/drill/result/clear")
+        self.start()
+
+    def back(self):
+        POST("/api/drill/result/clear")
+        self.w.set_mode("drillsetup")
+        self.refresh()
+
+    @staticmethod
+    def sec(v):
+        return "–" if v is None else f"{v:.3f} s".replace(".", ",")
+
+    def update_run(self, d):
+        st, s, c = d["stats"], d["state"], d["cfg"]
+        ph = s["phase"]
+        last = next((x for x in reversed(d["shots"])), None)
+        if ph == "live":
+            self.phase.setText("SIGNAL!")
+            self.phase.setStyleSheet(f"color:{C['acc']}")
+        elif ph == "wait":
+            self.phase.setText("Achtung …")
+            self.phase.setStyleSheet(f"color:{C['yel']}")
+        else:
+            self.phase.setText(self.sec(last["rt"]) if last and last["rt"] is not None else "Bereit …")
+            self.phase.setStyleSheet("")
+        self.k_round.setText(f"{s['round']} / {s['n']} · {c['distance']:g} m")
+        self.k_last.setText(self.shot_text(last) if last else "–")
+        self.k_mean.setText(self.sec(st["mean_rt"]))
+        self.k_best.setText(self.sec(st["best_rt"]))
+        self.k_tot.setText(self.sec(st["mean_total"]))
+        n = st["count"]
+        self.k_cnt.setText(f"{n['A']} / {n['C']} / {n['D']} / {n['miss']}")
+        self.k_early.setText(str(st["early"]))
+        self.shots.setText(self.list_text(d["shots"]))
+
+    def shot_text(self, x):
+        if x["early"]:
+            return "Fehlstart"
+        if x["rt"] is None:
+            return f"Zeit überschritten (+{x['penalty']:g} s)"
+        return f"{self.sec(x['rt'])} · {x['zone'] or 'Fehl'} +{x['penalty']:g} = {self.sec(x['total'])}"
+
+    def list_text(self, shots):
+        out = []
+        for x in shots[-30:]:
+            out.append("FS" if x["early"] else ("—" if x["rt"] is None else f"{x['rt']:.2f}{x['zone'] or '✕'}"))
+        return "  ".join(out)
+
+    def show_result(self, r):
+        st, c, n = r["stats"], r["cfg"], r["stats"]["count"]
+        self.r_title.setText(f"{'Ergebnis' if r['complete'] else 'Abgebrochen'} · {c['distance']:g} m · "
+                             f"{st['n']} Schuss · Signal {c['dmin']:g}–{c['dmax']:g} s")
+        self.r_mean.setText("Ø " + self.sec(st["mean_rt"]))
+        self.r_best.setText(self.sec(st["best_rt"]))
+        self.r_med.setText(self.sec(st["median_rt"]))
+        self.r_sd.setText(self.sec(st["sd_rt"]))
+        self.r_tot.setText(self.sec(st["mean_total"]))
+        self.r_sum.setText(self.sec(st["sum_total"]))
+        self.r_cnt.setText(f"{n['A']} / {n['C']} / {n['D']} / {n['miss']}")
+        self.r_early.setText(str(st["early"]))
+        self.r_list.setText(self.list_text(r["shots"]))
+        frame = f"Bildabstand {c['frame_ms']} ms" if c.get("frame_ms") else "Bildabstand unbekannt"
+        self.r_info.setText(f"Ton: {c.get('audio', '?')} (Unsicherheit ca. ± {c.get('audio_uncertainty_ms', '?')} ms, geschätzt) · "
+                            f"{frame} · Belichtungsausgleich {c.get('exposure_comp_ms', 0):g} ms"
+                            + (f" · Ausgleich {c['comp_ms']} ms" if c.get("comp_ms") else "")
+                            + " · anwendungsseitige Messung, nicht kalibriert")
+        self.r_err.setText(r.get("error") or "")
+
+    def overlay(self, p, r, mode, st):
+        zones = self.zones
+        if mode != "drillsetup" and st:
+            src = st.get("drill") or st.get("drill_result")
+            if src:
+                zones = src["cfg"]["zones"]
+        for cls in ("D", "C", "A"):
+            for z in zones:
+                if z["cls"] != cls:
+                    continue
+                col = QColor(self.ZCOL[cls])
+                fillc = QColor(col)
+                fillc.setAlpha(40)
+                p.setBrush(fillc)
+                p.setPen(pen(QColor(0, 0, 0, 150), 4))
+                p.drawPolygon(qpoly(r, z["points"]))
+                p.setPen(pen(col, 2))
+                p.drawPolygon(qpoly(r, z["points"]))
+                cx = sum(x for x, _ in z["points"]) / len(z["points"])
+                ys = [y for _, y in z["points"]]
+                p.setFont(mono(11))
+                p.drawText(qpt(r, cx, min(ys)) + QPointF(-4, 16), cls)
+        if mode == "drillsetup" and self.cur:
+            col = QColor(self.ZCOL[self.cls])
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen(col, 1.5, [5, 4]))
+            if len(self.cur) > 2:
+                p.drawPolygon(qpoly(r, self.cur))
+            else:
+                p.drawPolyline(qpoly(r, self.cur))
+            p.setBrush(col)
+            for x, y in self.cur:
+                p.drawEllipse(qpt(r, x, y), 3, 3)
+        if st and mode in ("drillsetup", "drillrun"):
+            th = st["test_hits"]
+            for i, h in enumerate(th):
+                draw_hit(p, r, h, i == len(th) - 1)
+        src = (st or {}).get("drill") or (st or {}).get("drill_result") if mode != "drillsetup" else None
+        if src:
+            shots = [x for x in src["shots"] if x["x"] is not None]
+            col = {"A": C["good"], "C": C["yel"], "D": C["orange"]}
+            for i, x in enumerate(shots):
+                draw_shot(p, r, x, i == len(shots) - 1, C["dim"] if x["early"] else col.get(x["zone"], C["acc"]))
+
+
 # ---------------------------------------------------------------------------
 # Verlauf
 # ---------------------------------------------------------------------------
@@ -1368,6 +1687,18 @@ class History(QDialog):
         v3.addWidget(self.t_gm, 1)
         v3.addWidget(btn("Ausgewählte Serie löschen", self.del_game))
         tabs.addTab(w3, "Fangschuss")
+        # Reaktion
+        w4 = QWidget()
+        v4 = QVBoxLayout(w4)
+        self.dr_sum = lab()
+        v4.addWidget(self.dr_sum)
+        self.t_dr = table(["Datum", "Distanz", "Schuss", "Ø Reaktion", "Best", "Median", "Ø Gesamt", "A / C / D / Fehl", "Fehlstart"])
+        self.t_dr.itemSelectionChanged.connect(self.show_drill)
+        v4.addWidget(self.t_dr, 1)
+        self.dr_detail = lab("", "shots")
+        v4.addWidget(self.dr_detail)
+        v4.addWidget(btn("Ausgewählte Serie löschen", self.del_drill))
+        tabs.addTab(w4, "Reaktion")
         self.reload()
 
     def reload(self):
@@ -1404,6 +1735,63 @@ class History(QDialog):
                 b[3] += s["n_a"] + s["n_b"]
         self.gm_sum.setText("\n".join(f"{title(e)}: {b[0]} Serien · A {round(b[2] / b[1] * 100)} % · tödlich {round(b[3] / b[1] * 100)} %"
                                       for e, b in by.items()) or "Noch keine abgeschlossenen Serien.")
+        self.reload_drill()
+
+    @staticmethod
+    def dsec(v):
+        return "–" if v is None else f"{v:.3f}".replace(".", ",")
+
+    def reload_drill(self):
+        sec = self.dsec
+        self.drills = GET("/api/drill/series") or []
+        fill(self.t_dr, [[fdate(s["started"]), f"{s['distance']:g} m", f"{s['n_shots']}/{s['n_planned']}"
+                          + ("" if s["complete"] else " (abgebr.)"), sec(s["mean_rt"]), sec(s["best_rt"]),
+                          sec(s["median_rt"]), sec(s["mean_total"]),
+                          f"{s['n_a']} / {s['n_c']} / {s['n_d']} / {s['n_miss']}", s["n_early"]] for s in self.drills])
+        lines = []
+        for d in sorted({s["distance"] for s in self.drills if s["complete"] and s["mean_rt"] is not None}):
+            ss = [s for s in self.drills if s["distance"] == d and s["complete"] and s["mean_rt"] is not None]
+            last5 = ss[:5]
+            tot = [s["mean_total"] for s in last5 if s["mean_total"] is not None]
+            lines.append(f"{d:g} m: {len(ss)} Serien · letzte {len(last5)}: Ø Reaktion "
+                         f"{sec(sum(s['mean_rt'] for s in last5) / len(last5))} s · Bestzeit {sec(min(s['best_rt'] for s in ss))} s"
+                         + (f" · Ø Gesamt {sec(sum(tot) / len(tot))} s" if tot else ""))
+        self.dr_sum.setText("\n".join(lines) or "Noch keine abgeschlossenen Reaktions-Serien.")
+        self.dr_detail.setText("")
+
+    def show_drill(self):
+        i = self.t_dr.currentRow()
+        if not (0 <= i < len(self.drills)):
+            return
+        d = GET(f"/api/drill/series/{self.drills[i]['id']}")
+        if not d or not d.get("shots"):
+            self.dr_detail.setText("")
+            return
+        pen = d["cfg"].get("pen", {})
+        rows = []
+        for x in d["shots"]:
+            if x["early"]:
+                rows.append(f"{x['idx']:>2}  Fehlstart")
+            elif x["rt"] is None:
+                rows.append(f"{x['idx']:>2}  Zeit überschritten  +{x['penalty']:g} s = {self.dsec(x['total'])} s")
+            else:
+                rows.append(f"{x['idx']:>2}  {self.dsec(x['rt'])} s  Zone {x['zone'] or 'Fehl'}  +{x['penalty']:g} s = {self.dsec(x['total'])} s")
+        c = d["cfg"]
+        self.dr_detail.setText("\n".join(rows) + f"\nTon: {c.get('audio', '?')} · anwendungsseitige Messung, nicht kalibriert"
+                               + (f" · Strafzeiten A {pen.get('A', 0):g} / C {pen.get('C', 0):g} / D {pen.get('D', 0):g} / Fehl {pen.get('miss', 0):g} s"
+                                  if pen else ""))
+
+    def del_drill(self):
+        i = self.t_dr.currentRow()
+        if 0 <= i < len(self.drills):
+            s = self.drills[i]
+            what = (f"Reaktionstraining vom {fdate(s['started'])}\n{s['distance']:g} m · {s['n_shots']}/{s['n_planned']} Schuss"
+                    f"{'' if s['complete'] else ' (abgebrochen)'}")
+            if not confirm_delete(self, "Serie löschen",
+                                  f"Diese Serie wirklich löschen?\n\n{what}\n\nAlle Schüsse der Serie werden endgültig gelöscht."):
+                return
+            DELETE(f"/api/drill/series/{s['id']}")
+            self.reload_drill()
 
     def show_session(self):
         i = self.t_sess.currentRow()
@@ -1475,6 +1863,7 @@ class Main(QMainWindow):
         super().__init__()
         self.web = web
         self.state, self.mode, self.last_hit, self.loaded = None, "setup", 0, False
+        self.last_hit_test = 0
         self.cam_msg = ""                       # Meldung zur Auflösungswahl (Hinweis oder Fehler), bis ein Kamerahinweis sie ersetzt
         self.expo_ts, self.cams = 0, []
         self.sound = Sound(core.DATA / "sounds")
@@ -1490,7 +1879,7 @@ class Main(QMainWindow):
         lv.addWidget(self.view, 1)
         lv.addWidget(self.stage_hint)
         # Rechts: Tabs
-        self.free, self.sim, self.game = FreeMode(self), SimMode(self), GameMode(self)
+        self.free, self.sim, self.game, self.drill = FreeMode(self), SimMode(self), GameMode(self), DrillMode(self)
         tabs = QTabWidget()
         tabs.addTab(self.scroll(self.training_panel()), "Training")
         tabs.addTab(self.scroll(self.settings_panel()), "Einstellungen")
@@ -1512,6 +1901,14 @@ class Main(QMainWindow):
         self.cam_info = QLabel()
         self.statusBar().addWidget(self.cam_info, 1)
         self.set_mode("setup")
+        # Tasten für das Reaktionstraining; nur in dessen Modi aktiv (set_mode), damit Leertaste/Enter sonst unverändert bleiben
+        self.keys = {}
+        for name, key, fn in (("space", Qt.Key_Space, self.key_space), ("esc", Qt.Key_Escape, self.key_escape),
+                              ("enter", Qt.Key_Return, self.key_enter)):
+            sc = QShortcut(QKeySequence(key), self, activated=fn)
+            sc.setEnabled(False)
+            self.keys[name] = sc
+        self.set_mode(self.mode)
         # Timer
         self.t_poll = QTimer(self)
         self.t_poll.timeout.connect(self.poll)
@@ -1537,10 +1934,11 @@ class Main(QMainWindow):
         self.prog.addItem("Freies Training (Ring/Zone)", "free")
         self.prog.addItem("Distanzsimulation (Kreisstufen)", "sim")
         self.prog.addItem("Fangschuss (Wild)", "game")
+        self.prog.addItem("Reaktion (Zufalls-Startsignal)", "drill")
         self.prog.currentIndexChanged.connect(lambda *_: self.prog_changed())
         L.addWidget(self.prog)
         v.addWidget(self.prog_card)
-        for m in (self.free, self.sim, self.game):
+        for m in (self.free, self.sim, self.game, self.drill):
             for c in m.cards():
                 v.addWidget(c)
         v.addStretch(1)
@@ -1635,13 +2033,19 @@ class Main(QMainWindow):
     # --- Modus -------------------------------------------------------------
     def set_mode(self, m):
         self.mode = m
-        self.prog_card.setVisible(m in ("setup", "simsetup", "gamesetup"))
+        self.prog_card.setVisible(m in ("setup", "simsetup", "gamesetup", "drillsetup"))
         self.prog.blockSignals(True)
-        set_combo(self.prog, "sim" if m.startswith("sim") else "game" if m.startswith("game") else "free")
+        set_combo(self.prog, "sim" if m.startswith("sim") else "game" if m.startswith("game")
+                  else "drill" if m.startswith("drill") else "free")
         self.prog.blockSignals(False)
+        if hasattr(self, "keys"):
+            self.keys["space"].setEnabled(m in ("drillsetup", "drillresult"))
+            self.keys["esc"].setEnabled(m == "drillrun")
+            self.keys["enter"].setEnabled(m == "drillsetup")
         vis = {"setup": self.free.setup, "run": self.free.run, "result": self.free.res,
                "simsetup": self.sim.setup, "simrun": self.sim.run, "simresult": self.sim.res,
-               "gamesetup": self.game.setup, "gamerun": self.game.run, "gameresult": self.game.res}
+               "gamesetup": self.game.setup, "gamerun": self.game.run, "gameresult": self.game.res,
+               "drillsetup": self.drill.setup, "drillrun": self.drill.run, "drillresult": self.drill.res}
         for k, c in vis.items():
             c.setVisible(k == m)
         self.update_draw()
@@ -1654,15 +2058,20 @@ class Main(QMainWindow):
         elif p == "game":
             self.set_mode("gamesetup")
             self.game.enter()
+        elif p == "drill":
+            self.set_mode("drillsetup")
+            self.drill.enter()
         else:
             self.set_mode("setup")
 
     def update_draw(self):
         m = self.mode
-        draw = m == "setup" or (m == "simsetup" and len(self.sim.corners) < 4) or (m == "gamesetup" and len(self.game.corners) < 4)
+        draw = m in ("setup", "drillsetup") or (m == "simsetup" and len(self.sim.corners) < 4) or (m == "gamesetup" and len(self.game.corners) < 4)
         self.view.set_draw(draw)
         if m == "setup":
             self.stage_hint.setText("Klick ins Bild setzt Polygonpunkte.")
+        elif m == "drillsetup":
+            self.stage_hint.setText(f"Klick ins Bild setzt Eckpunkte der Zone {self.drill.cls} ({len(self.drill.cur)}).")
         elif m == "simsetup" and len(self.sim.corners) < 4:
             self.stage_hint.setText(f"Eckmarke {len(self.sim.corners) + 1} der Scheibe anklicken.")
         elif m == "gamesetup" and len(self.game.corners) < 4:
@@ -1677,7 +2086,25 @@ class Main(QMainWindow):
             self.sim.click(x, y)
         elif self.mode == "gamesetup":
             self.game.click(x, y)
+        elif self.mode == "drillsetup":
+            self.drill.click(x, y)
         self.update_draw()
+
+    def key_space(self):
+        if isinstance(QApplication.focusWidget(), (QLineEdit, QSpinBox, QDoubleSpinBox)):
+            return
+        if self.mode == "drillsetup":
+            self.drill.start()
+        elif self.mode == "drillresult":
+            self.drill.again()
+
+    def key_escape(self):
+        if self.mode == "drillrun":
+            self.drill.stop()
+
+    def key_enter(self):
+        if self.mode == "drillsetup" and len(self.drill.cur) >= 3:
+            self.drill.finish_zone()
 
     def overlay(self, p, r):
         m, st = self.mode, self.state
@@ -1685,6 +2112,8 @@ class Main(QMainWindow):
             self.sim.overlay(p, r, m, st)
         elif m.startswith("game"):
             self.game.overlay(p, r, m, st)
+        elif m.startswith("drill"):
+            self.drill.overlay(p, r, m, st)
         else:
             self.free.overlay(p, r, m, st)
 
@@ -1710,6 +2139,8 @@ class Main(QMainWindow):
                 self.set_mode("simrun")
             elif st["game"]:
                 self.set_mode("gamerun")
+            elif st.get("drill"):
+                self.set_mode("drillrun")
         c = st["camera"]
         dev = f" ({c['device']})" if c.get("device") else ""
         fmt = f" · {c['format']}" if c.get("format") else ""
@@ -1751,10 +2182,31 @@ class Main(QMainWindow):
                 self.set_mode("gameresult")
             else:
                 self.set_mode("gamesetup")
+        if m == "drillrun":
+            if st.get("drill"):
+                self.drill.update_run(st["drill"])
+            elif st.get("drill_result"):
+                self.drill.show_result(st["drill_result"])
+                self.set_mode("drillresult")
+            else:
+                self.set_mode("drillsetup")
         self.beeps(st)
 
     def beeps(self, st):
         m = self.mode
+        if m in ("drillrun", "drillresult"):
+            hs = (st.get("drill") or st.get("drill_result") or {}).get("shots", [])
+            last = hs[-1] if hs else None
+            if last and last["id"] > self.last_hit:
+                if last["rt"] is not None or last["early"]:
+                    z = None if last["early"] else last["zone"]
+                    self.sound.play(10 if z == "A" else 6 if z == "C" else 0)
+                self.last_hit = last["id"]
+            if m == "drillrun" and not last:
+                th = st["test_hits"]
+                if th and th[-1]["id"] > self.last_hit_test:
+                    self.last_hit_test = th[-1]["id"]
+            return
         if m in ("gamerun", "gameresult"):
             hs = (st["game"] or st["game_result"] or {}).get("shots", [])
             last = hs[-1] if hs else None
@@ -1794,6 +2246,7 @@ class Main(QMainWindow):
         self.load_cams()
         self.sim.init(s)
         self.game.init(s, st.get("game_style"))
+        self.drill.init(s)
         self.net_on.blockSignals(True)
         self.net_on.setChecked(bool(s.get("net_enabled")))
         self.net_on.blockSignals(False)

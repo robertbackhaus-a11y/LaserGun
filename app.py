@@ -33,6 +33,8 @@ from flask import session as fsession
 from werkzeug.exceptions import HTTPException
 
 import circles
+import audio
+import drill as drillmod
 import game as wild
 import storage
 import camctl
@@ -67,6 +69,9 @@ DEFAULTS = {
     # Fangschuss
     "game_ex": "sau_front", "game_real": 3, "game_sim": 10, "game_n": 10, "game_corners": None,
     "game_style": None,
+    # Reaktionstraining (Zufalls-Beep)
+    "drill_zones": [], "drill_distance": 3, "drill_n": 10, "drill_dmin": 2.0, "drill_dmax": 5.0,
+    "drill_timeout": 4.0, "drill_pause": 3.0, "drill_comp_ms": 0, "drill_pen": None,
     # Netzwerk
     "net_enabled": False,  # andere Rechner im Netz dürfen zugreifen (gilt nach Neustart)
     "net_pw": None,        # salt$pbkdf2 – Passwort für Bedienung; ohne = nur Zuschauen
@@ -209,6 +214,43 @@ def _sanitize_detector():
 
 
 _sanitize_detector()
+
+
+def _sanitize_drill_settings():
+    """Unbrauchbare Werte des Reaktionstrainings in den Einstellungen (von Hand geändert, beschädigt) durch Standardwerte ersetzen."""
+    def num(key, lo, hi, cast=float):
+        v = settings.get(key)
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+        if not ok:
+            log.warning("Ungültiger Wert für %s in den Einstellungen (%r) – Standard %r", key, v, DEFAULTS[key])
+            settings[key] = DEFAULTS[key]
+        else:
+            settings[key] = cast(v)
+    for key, lo, hi, cast in (("drill_distance", 1, 50, float), ("drill_n", 1, 100, int), ("drill_dmin", 0.5, 20, float),
+                              ("drill_dmax", 0.5, 30, float), ("drill_timeout", 1, 15, float), ("drill_pause", 1, 15, float),
+                              ("drill_comp_ms", -500, 500, int)):
+        num(key, lo, hi, cast)
+    pen = settings.get("drill_pen")
+    if pen is not None and not (isinstance(pen, dict) and set(pen) <= set(drillmod.PEN_DEFAULT) and
+                                all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 30
+                                    for v in pen.values())):
+        log.warning("Ungültige Strafzeiten in den Einstellungen – Standard")
+        settings["drill_pen"] = None
+    zones = settings.get("drill_zones")
+    try:
+        good = isinstance(zones, list) and all(
+            z["cls"] in drillmod.ZONES and len(z["points"]) >= 3 and
+            all(len(pt) == 2 and all(isinstance(c, (int, float)) and not isinstance(c, bool) and 0 <= c <= 1 for c in pt)
+                for pt in z["points"]) for z in zones)
+    except (KeyError, TypeError):
+        good = False
+    if not good:
+        if zones:
+            log.warning("Ungültige Trefferzonen in den Einstellungen – verworfen")
+        settings["drill_zones"] = []
+
+
+_sanitize_drill_settings()
 storage.init()
 
 lock = threading.Lock()
@@ -220,6 +262,20 @@ sim = None         # laufende Serie Distanzsimulation
 sim_result = None  # letzte abgeschlossene Serie (für Ergebnisanzeige)
 gm = None          # laufende Fangschuss-Serie
 gm_result = None
+dr = None          # laufendes Reaktionstraining {"id", "cfg", "engine", "shots"}
+dr_result = None
+_beeper = None
+_beeper_lock = threading.Lock()
+
+
+def beeper():
+    """Startsignal-Ausgabe (einmalig, erst beim ersten Bedarf). Fehler (kein Audiogerät, Datei nicht schreibbar) laufen
+    zum Aufrufer – nie unter ``lock``, damit der Kamera-Thread nicht blockiert."""
+    global _beeper
+    with _beeper_lock:
+        if _beeper is None:
+            _beeper = audio.Beeper(DATA / "sounds")
+        return _beeper
 
 
 def classify(nx, ny):
@@ -238,8 +294,13 @@ def on_hit(nx, ny, peak):
     with lock:
         _seq += 1
         h = {"id": _seq, "x": round(nx, 5), "y": round(ny, 5), "ts": time.time(),
-             "peak": peak, "target": None, "score": None}
-        if sim:
+             "peak": peak, "target": None, "score": None,
+             "t": cam.hit_time if cam.hit_time is not None else time.monotonic()}   # Bildzeitpunkt (monoton) für die Reaktionszeit
+        if dr:
+            if not dr["engine"].hit(h):                # Pause/Ende: wie ein Treffer ohne Session nur anzeigen
+                test_hits.append(h)
+                del test_hits[:-25]
+        elif sim:
             sim_shot(h)
         elif gm:
             gm_shot(h)
@@ -301,6 +362,46 @@ def gm_public(g=None):
         return None
     return {"id": g["id"], "cfg": g["cfg"], "geom": g["geom"], "stats": gm_stats(g),
             "shots": [gm_pub(s) for s in g["shots"]]}
+
+
+def dr_pub(s):
+    return {k: s.get(k) for k in ("id", "idx", "x", "y", "rt", "zone", "penalty", "total", "early", "label", "delay")}
+
+
+def dr_shot(s):
+    """Vom Ablaufthread des Reaktionstrainings: Schuss speichern und anzeigen."""
+    with lock:
+        if not dr:
+            return
+        s["id"] = len(dr["shots"]) + 1
+        s["db_id"] = storage.drill_add_shot(dr["id"], s)
+        dr["shots"].append(s)
+
+
+def dr_done(complete):
+    """Vom Ablaufthread am Ende (fertig, abgebrochen oder Fehler)."""
+    global dr, dr_result
+    with lock:
+        if not dr:
+            return
+        st = drillmod.stats(dr["shots"], dr["cfg"]["pen"])
+        error = dr["engine"].error
+        if dr["shots"]:
+            storage.drill_finish(dr["id"], time.time(), st, complete)
+        else:
+            storage.drill_delete(dr["id"])
+        dr_result = ({"id": dr["id"], "cfg": dr["cfg"], "stats": st, "complete": complete, "error": error,
+                      "shots": [dr_pub(x) for x in dr["shots"]]}
+                     if dr["shots"] or error else None)
+        dr = None
+
+
+def dr_public(d=None):
+    d = dr if d is None else d
+    if not d:
+        return None
+    return {"id": d["id"], "cfg": d["cfg"], "state": d["engine"].public(),
+            "stats": drillmod.stats(d["shots"], d["cfg"]["pen"]), "shots": [dr_pub(x) for x in d["shots"]]}
 
 
 def sim_stats(shots, c):
@@ -845,7 +946,9 @@ def _state_snapshot():
                                    "shots": list(x["shots"])}
     return {"session": None if not session else {**session, "targets": list(session["targets"])},
             "hits": list(hits), "test_hits": list(test_hits),
-            "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result}
+            "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result,
+            "dr": None if not dr else {"id": dr["id"], "cfg": dr["cfg"], "engine": dr["engine"], "shots": list(dr["shots"])},
+            "dr_result": dr_result}
 
 
 def pub(h):
@@ -894,6 +997,7 @@ def api_state():
                    test_hits=[pub(h) for h in snap["test_hits"]],
                    sim=sim_public(snap["sim"]), sim_result=snap["sim_result"],
                    game=gm_public(snap["gm"]), game_result=snap["gm_result"],
+                   drill=dr_public(snap["dr"]), drill_result=snap["dr_result"],
                    game_style=wild.style_norm(settings.get("game_style")),
                    camera=cam.status(), settings=settings_public(), uvc=tool[0],
                    access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
@@ -940,7 +1044,7 @@ def api_start():
     if not tl:
         return jsonify(error="Kein gültiges Ziel (mind. 3 Punkte)."), 400
     with lock:
-        if session or sim or gm:
+        if session or sim or gm or dr:
             return jsonify(error="Session/Serie läuft bereits."), 409
         note = (note or "").strip()[:200]
         started = time.time()
@@ -1022,7 +1126,7 @@ def api_camera():
     changed = res is not None and res != (settings["camera_width"], settings["camera_height"])
     if changed:
         with lock:
-            busy = bool(session or sim or gm)
+            busy = bool(session or sim or gm or dr)
         if busy:
             return jsonify(error="Die Auflösung lässt sich nicht während einer laufenden Session oder Serie ändern."), 409
     settings["camera_index"] = idx
@@ -1105,7 +1209,7 @@ def api_sim_start():
         return jsonify(error=f"Kreis nur {chk['circle_px']} px groß (min. {circles.MIN_CIRCLE_PX} px). "
                              "Kamera näher/zoomen oder größere Stufe."), 400
     with lock:
-        if session or sim or gm:
+        if session or sim or gm or dr:
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
@@ -1187,6 +1291,149 @@ def sim_pdf():
                     headers={"Content-Disposition": f'inline; filename="{name}"'})
 
 
+# --- Reaktionstraining (Zufalls-Beep) ---------------------------------------------------
+MAX_DRILL_ZONES = 20
+MAX_ZONE_POINTS = 100
+
+
+def _range(v, name, lo, hi):
+    x = _num(v, name)
+    if not lo <= x <= hi:
+        raise ApiError(400, f"{name}: Wert zwischen {lo:g} und {hi:g} erwartet.")
+    return x
+
+
+def _drill_zones(v, fw, fh):
+    """Trefferzonen [{cls, points}] prüfen. Zonen mit weniger als 3 Punkten zählen nicht (wie bei Zielen)."""
+    if not isinstance(v, list):
+        raise ApiError(400, "zones: Liste erwartet.")
+    if len(v) > MAX_DRILL_ZONES:
+        raise ApiError(400, f"zones: höchstens {MAX_DRILL_ZONES} Zonen.")
+    out = []
+    for i, z in enumerate(v):
+        if not isinstance(z, dict):
+            raise ApiError(400, f"zones[{i}]: Objekt erwartet.")
+        if z.get("cls") not in drillmod.ZONES:
+            raise ApiError(400, f"zones[{i}].cls: A, C oder D erwartet.")
+        pts = _pairs(z.get("points", []), f"zones[{i}].points", MAX_ZONE_POINTS)
+        if len(pts) < 3:
+            continue
+        area = abs(float(cv2.contourArea(np.float32([[x * fw, y * fh] for x, y in pts]))))
+        if area < MIN_SHAPE_AREA_PX:
+            raise ApiError(400, f"zones[{i}]: Die Punkte liegen auf einer Linie oder zu eng beieinander.")
+        out.append({"cls": z["cls"], "points": pts})
+    return out
+
+
+@app.post("/api/drill/start")
+def api_drill_start():
+    global dr, dr_result
+    b = json_body()
+    fw, fh = cam.size
+    zones = _drill_zones(b.get("zones", settings["drill_zones"]), fw, fh)
+    if not zones:
+        return jsonify(error="Erst Trefferzonen aufziehen (mind. eine Zone, je ≥ 3 Punkte)."), 400
+    dmin = _range(b.get("dmin", settings["drill_dmin"]), "dmin", 0.5, 20)
+    dmax = _range(b.get("dmax", settings["drill_dmax"]), "dmax", 0.5, 30)
+    if dmax < dmin:
+        dmin, dmax = dmax, dmin
+    pen = dict(drillmod.PEN_DEFAULT, **(settings.get("drill_pen") or {}))
+    given = b.get("pen")
+    if given is not None:
+        if not isinstance(given, dict):
+            raise ApiError(400, "pen: Objekt erwartet.")
+        for k, v in given.items():
+            if k not in pen:
+                raise ApiError(400, f"pen.{k}: unbekannte Zone (A, C, D oder miss).")
+            pen[k] = _range(v, f"pen.{k}", 0, 30)
+    cfg = {"zones": zones, "distance": _range(b.get("distance", settings["drill_distance"]), "distance", 1, 50),
+           "n": _int(b.get("n", settings["drill_n"]), "n", 1, 100), "dmin": round(dmin, 2), "dmax": round(dmax, 2),
+           "timeout": _range(b.get("timeout", settings["drill_timeout"]), "timeout", 1, 15),
+           "pause": _range(b.get("pause", settings["drill_pause"]), "pause", 1, 15),
+           "comp_ms": _int(b.get("comp_ms", settings["drill_comp_ms"]), "comp_ms", -500, 500), "pen": pen}
+    try:
+        bp = beeper()                                    # nicht unter lock: öffnet ggf. das Audiogerät
+    except Exception as e:  # noqa: BLE001
+        log.exception("Audio nicht verfügbar")
+        return jsonify(error=f"Audio nicht verfügbar ({type(e).__name__}) – Reaktionstraining nicht möglich."), 503
+    exp_s = 0.0 if settings["auto_exposure"] else int(settings["exposure"]) / 10000
+    fps = cam.fps
+    cfg.update(audio=bp.mode, audio_latency_ms=round(bp.latency * 1000, 1), audio_uncertainty_ms=round(bp.uncertainty_s * 1000),
+               exposure_comp_ms=round(exp_s * 500, 1), frame_ms=round(1000 / fps) if fps else None)
+    with lock:
+        if session or sim or gm or dr:
+            return jsonify(error="Session/Serie läuft bereits."), 409
+        settings.update(drill_zones=zones, drill_distance=cfg["distance"], drill_n=cfg["n"], drill_dmin=cfg["dmin"],
+                        drill_dmax=cfg["dmax"], drill_timeout=cfg["timeout"], drill_pause=cfg["pause"],
+                        drill_comp_ms=cfg["comp_ms"], drill_pen=pen)
+        did = storage.drill_create(time.time(), cfg)
+        eng = drillmod.Drill(cfg, bp, dr_shot, dr_done, exposure_s=exp_s)
+        dr = {"id": did, "cfg": cfg, "engine": eng, "shots": []}
+        dr_result = None
+        test_hits.clear()
+    save_settings()                          # Zonen und Einstellungen merken; ein Speicherfehler (protokolliert) stoppt das Training nicht
+    eng.start()
+    log.info("Reaktionstraining gestartet: %s Runden, Startsignal nach %s–%s s, Audio %s", cfg["n"], cfg["dmin"], cfg["dmax"], bp.mode)
+    return jsonify(ok=True, id=did, audio=bp.mode)
+
+
+@app.post("/api/drill/stop")
+def api_drill_stop():
+    with lock:
+        eng = dr["engine"] if dr else None
+    if not eng:
+        return jsonify(error="Kein Reaktionstraining aktiv."), 400
+    eng.stop()
+    eng.thread.join(2.0)                     # nicht unter lock: der Ablaufthread braucht ihn zum Abschließen
+    return jsonify(ok=True)
+
+
+@app.post("/api/drill/result/clear")
+def api_drill_result_clear():
+    global dr_result
+    with lock:
+        dr_result = None
+    return jsonify(ok=True)
+
+
+@app.post("/api/drill/beep")
+def api_drill_beep():
+    """Testton (nicht während eines laufenden Trainings)."""
+    with lock:
+        if dr:
+            return jsonify(error="Reaktionstraining läuft."), 409
+    try:
+        bp = beeper()
+    except Exception as e:  # noqa: BLE001
+        log.exception("Audio nicht verfügbar")
+        return jsonify(error=f"Audio nicht verfügbar ({type(e).__name__})."), 503
+    if bp.beep() is None:
+        return jsonify(error="Kein Ton ausgegeben – Audioausgabe prüfen."), 503
+    return jsonify(ok=True, audio=bp.mode, latency_ms=round(bp.latency * 1000, 1),
+                   uncertainty_ms=round(bp.uncertainty_s * 1000))
+
+
+@app.get("/api/drill/series")
+def api_drill_series():
+    return jsonify(storage.drill_list())
+
+
+@app.get("/api/drill/series/<int:did>")
+def api_drill_series_one(did):
+    d = storage.drill_get(did)
+    return jsonify(d) if d else (jsonify(error="nicht gefunden"), 404)
+
+
+@app.delete("/api/drill/series/<int:did>")
+def api_drill_series_delete(did):
+    with lock:
+        running = bool(dr and dr["id"] == did)
+    if running:
+        return jsonify(error="Serie läuft noch."), 409
+    storage.drill_delete(did)
+    return jsonify(ok=True)
+
+
 # --- Fangschuss -------------------------------------------------------------------
 def _gm_prepare(b):
     ex = b.get("ex", settings["game_ex"])
@@ -1245,7 +1492,7 @@ def api_game_start():
     if not chk["allowed"]:
         return jsonify(error=f"Zone A nur {chk['a_px']} px (min. {wild.MIN_ZONE_PX} px). Kamera näher oder kleinere Sim-Distanz."), 400
     with lock:
-        if session or sim or gm:
+        if session or sim or gm or dr:
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)

@@ -294,13 +294,15 @@ class NoServerErrors(ValidationCase):
     """Fuzz: kein JSON-Endpunkt darf bei fremden Werten mit 500 antworten."""
 
     ROUTES = ("/api/net", "/api/fit", "/api/session/start", "/api/settings", "/api/camera", "/api/exposure",
-              "/api/sim/preview", "/api/sim/start", "/api/game/style", "/api/game/preview", "/api/game/start")
+              "/api/sim/preview", "/api/sim/start", "/api/game/style", "/api/game/preview", "/api/game/start",
+              "/api/drill/start")
     VALUES = [None, True, False, 0, -1, 1, 1.5, 10 ** 12, "", "x", "5", [], [1, 2], [[0.1, 0.2]] * 4, {}, {"a": 1}]
 
     def test_every_field_with_every_value(self):
         fields = ["kind", "points", "outer", "name", "targets", "note", "threshold", "min_area", "cooldown_ms", "index", "uid",
                   "auto", "exposure", "gain", "uvc_device", "corners", "real", "sim", "stage", "n", "caliber", "cal_on",
-                  "hand", "ex", "enabled", "password", "clear_pw", "line_w", "ov_w", "line"]
+                  "hand", "ex", "enabled", "password", "clear_pw", "line_w", "ov_w", "line", "zones", "dmin", "dmax", "timeout", "pause",
+                  "comp_ms", "distance", "pen"]
         from unittest import mock
         with mock.patch.object(app.cam, "switch"), mock.patch("camctl.apply", return_value=(True, "ok")), \
                 mock.patch("camctl.verify", return_value=(None, "-")):
@@ -313,6 +315,7 @@ class NoServerErrors(ValidationCase):
                         self.assertLess(r.status_code, 500, f"{route} {f}={v!r}")
                         self.jpost("/api/sim/stop")
                         self.jpost("/api/game/stop")
+                        self.jpost("/api/drill/stop")
                         self.jpost("/api/session/stop")
 
 

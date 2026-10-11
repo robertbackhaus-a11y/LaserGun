@@ -3,3 +3,5 @@ opencv-python-headless>=4.10,<5
 numpy
 pyobjc-framework-AVFoundation; sys_platform == "darwin"
 PySide6-Essentials>=6.5; platform_machine != "armv7l" and platform_machine != "armv6l"
+# Optional (Reaktionstraining, genauer Startzeitpunkt): sounddevice>=0.4 – der Installer installiert es getrennt, damit sein
+# Fehlen die Installation nicht verhindert; ohne läuft das Startsignal über den Systemplayer.
