@@ -15,6 +15,8 @@ from collections import deque
 import cv2
 import numpy as np
 
+from daylight import DaylightDetector
+
 log = logging.getLogger("lasergun.cam")
 
 LOW_FPS = 10.0          # darunter weist die Statusanzeige darauf hin, dass die Treffererkennung beeinträchtigt sein kann
@@ -45,7 +47,7 @@ class FpsMeter:
         return (len(self._t) - 1) / span if span > 0 else 0.0
 
 
-DETECTORS = ("robust", "classic")
+DETECTORS = ("robust", "classic", "experimental")
 # Kriterien des Modus "robust" (alle relativ zur Bildgröße, damit sie für 640×480 bis 1920×1080 gelten)
 MAX_BLOB_FRACTION = 0.003       # ein Laserpunkt ist höchstens 0,3 % der Bildfläche groß (1280×720: ca. 2800 Pixel)
 MIN_MAX_BLOB = 64               # …mindestens aber 64 Pixel (sehr kleine Bilder)
@@ -67,9 +69,20 @@ class Detector:
 
     def __init__(self, mode="robust"):
         self.mode = mode if mode in DETECTORS else "robust"
+        self._impl = DaylightDetector() if self.mode == "experimental" else None      # mode "experimental": daylight.py
         self.reset()
 
+    def set_region(self, area):
+        """Zielbereich (x0, y0, x1, y1) für die Überbelichtungsdiagnose (nur Modus experimental)."""
+        if self._impl is not None:
+            self._impl.region = tuple(area) if area else None
+
+    def overexposure_note(self):
+        return self._impl.overexposure_note() if self._impl is not None else ""
+
     def reset(self):
+        if self._impl is not None:
+            self._impl.reset()
         self._red = None
         self._val = None
         self._mean = None
@@ -78,6 +91,10 @@ class Detector:
     def step(self, frame, threshold, min_area, armed=True):
         """Ein Bild auswerten. Rückgabe (peak, hit): peak = größter Rot-Anstieg (None beim ersten Bild), hit = (x, y, peak)
         in Pixeln oder None. `armed` False (Sperrzeit läuft): es wird nichts gemeldet, der Zustand aber fortgeschrieben."""
+        if self._impl is not None:
+            out = self._impl.step(frame, threshold, min_area, armed)
+            self.rejected = self._impl.rejected
+            return out
         h, w = frame.shape[:2]
         self.rejected = None
         b, g, r = cv2.split(frame)
@@ -178,6 +195,7 @@ class Camera:
     def __init__(self, index=0, width=1280, height=720, fps=30, on_hit=None, on_open=None, resolver=None, detector="robust"):
         self.index = int(index)
         self.detector = Detector(detector)
+        self.frame_tap = None       # optional: Funktion (frame, t_monotonic) – unveränderte Bilder, z. B. für framelab.py (Aufzeichnung)
         self.resolver = resolver    # liefert vor jedem Öffnen den aktuellen Index (Gerät per Name)
         self.device = ""            # Name des geöffneten Geräts (falls bekannt)
         self.req = (width, height, fps)
@@ -238,6 +256,12 @@ class Camera:
             return False
         return True
 
+    def set_detector(self, mode):
+        """Erkennungsart wechseln (wirkt ab dem nächsten Bild; der Hintergrund wird neu gelernt)."""
+        old = self.detector
+        self.detector = Detector(mode)
+        self.detector.set_region(getattr(old._impl, "region", None) if old._impl is not None else None)
+
     def set_resolution(self, width, height):
         """Neue Wunschauflösung. Wirkt beim nächsten Öffnen der Kamera (z. B. durch switch())."""
         self.req = (int(width), int(height), self.req[2])
@@ -278,6 +302,9 @@ class Camera:
             parts.append(f"Angefordert {rw}×{rh}, die Kamera liefert {self.size[0]}×{self.size[1]}.")
         if self.mode and self.mode.get("ok") is False:
             parts.append(f"Kein MJPG ({self.mode.get('fourcc') or '?'}) – die Bildrate kann bei hoher Auflösung stark begrenzt sein.")
+        ov = self.detector.overexposure_note()
+        if ov:
+            parts.append(ov)
         fps = self.fps
         if 0 < fps < LOW_FPS:
             parts.append(f"Nur {fps:.1f} fps – die Treffererkennung kann dadurch beeinträchtigt sein.")
@@ -526,6 +553,13 @@ class Camera:
             last_ok = time.time()
             t_frame = time.monotonic()                  # Bildzeitpunkt: gleiche Uhr wie das Startsignal des Reaktionstrainings
             self._meter.add(t_frame)
+            tap = self.frame_tap
+            if tap is not None:
+                try:
+                    tap(frame, t_frame)
+                except Exception:  # noqa: BLE001
+                    log.exception("frame_tap fehlgeschlagen – Aufzeichnung beendet")
+                    self.frame_tap = None
             self.fps = self._meter.fps()
             h, w = frame.shape[:2]
             self.size = (w, h)

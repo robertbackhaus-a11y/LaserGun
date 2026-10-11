@@ -2,7 +2,7 @@
 
 Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben. Als Nächstes ist **2.5.0 (Experimentelle Tageslicht-Erkennung)** geplant, noch nicht begonnen (siehe „Geplant: 2.5.0“).
+**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben. **2.5.0 (Experimentelle Tageslicht-Erkennung)** ist implementiert und wartet auf die Praxisabnahme (siehe „Geplant: 2.5.0“).
 
 ## Leitlinien
 
@@ -14,7 +14,7 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 
 ## Geplant: 2.5.0 – Experimentelle Tageslicht-Erkennung
 
-**Stand: geplant, noch nicht begonnen.** Nichts davon ist implementiert; es wird keine bestimmte Erkennungsquote zugesagt, solange sie nicht gemessen wurde.
+**Stand: implementiert in Branch `release/2.5.0`, in Praxisabnahme (nicht gemergt, nicht getaggt).** CV-10, CV-11 und CV-12 sind umgesetzt und mit synthetischen Szenen getestet; offen sind Aufnahmen mit echten Webcams und der Praxistest. Es wird keine bestimmte Erkennungsquote zugesagt, solange sie nicht gemessen wurde.
 
 **Ziel:** Zuverlässigere Erkennung von Laserimpulsen auf hellen, insbesondere weißen Zielscheiben bei normaler Raumbeleuchtung. LaserGun muss weiterhin mit handelsüblichen USB-Webcams und integrierten Laptop-Kameras funktionieren. Es werden **keine Spezialkameras, optischen Filter oder zusätzliche Sensorik** vorausgesetzt. Die Kamera liefert das Bild, das sie liefert (auch mit eigener Belichtungs- und Weißabgleichsregelung); LaserGun setzt nicht voraus, dass sich Belichtung oder Gain tatsächlich einstellen lassen.
 
@@ -228,7 +228,7 @@ Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen
 | **2.2.0** | Erkennungsgenauigkeit | Blob-Score/Größen- und Formfilter vergleichen, Pixelkoordinaten-Offset prüfen, Schutzfenster bei Belichtungswechsel, Pulssignatur und Kamera-Rückprüfung untersuchen; Optimierungen selektiv übernehmen | messbarer Qualitätsgewinn ohne nachteiligen Recall; Referenzdaten für mehrere Bedingungen |
 | **2.3.0** | Architektur und Daten | Zustandsklasse, vereinheitlichte serverseitige Aggregation, Qt-Fehlerpfade/Blockaden, `PRAGMA user_version`, additive Migrationen, Kalibrier-/Geometrie-/App-Version und Erkennungsparameter je Einheit persistieren | Bestehende DB migriert ohne Datenverlust, Sim/Game-Auswertung historisch reproduzierbar, Qt/Web gleichwertig |
 | **2.4.0** | Erweiterbarkeit und Funktionen | Entscheidung Datenquelle `scheiben/` vs. `game.py`, versionierte Scheibendefinition, Zonenzuordnung und Punkte flexibler, Session-Export/Detailauswertung, neue Scheibentypen nach fachlicher Freigabe | alte Übungs-IDs und Ergebnisse gültig, neue Definition mit Regressionstest, vollständige Darstellung in beiden UIs |
-| **2.5.0** (geplant, nicht begonnen) | Experimentelle Tageslicht-Erkennung | CV-10 Detektor `experimental`, CV-11 Aufzeichnung/Wiedergabe von Kameraframes und Vergleichstests, CV-12 Vergleich und Freigabeentscheidung; nur normale Webcams, keine Spezialhardware | Abnahmekriterien siehe „Geplant: 2.5.0“; `robust` bleibt Standard |
+| **2.5.0** (implementiert, in Abnahme) | Experimentelle Tageslicht-Erkennung | CV-10 Detektor `experimental`, CV-11 Aufzeichnung/Wiedergabe von Kameraframes und Vergleichstests, CV-12 Vergleich und Freigabeentscheidung; nur normale Webcams, keine Spezialhardware | Abnahmekriterien siehe „Geplant: 2.5.0“; `robust` bleibt Standard |
 | **3.0.0** | Belastbare Produktfreigabe | reproduzierbare Dependencies, Installer/Update/Uninstall-Tests Windows/macOS/Linux, Backup/Restore, Dokumentation, CI, Hardware-Testmatrix und Freigabekriterien | sauberer Greenfield-Rollout, Upgrade von 2.0.1, Restore und reale Hardwaretests nachgewiesen |
 
 ## Epic-Backlog und Reihenfolge

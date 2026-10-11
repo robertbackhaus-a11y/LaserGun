@@ -30,7 +30,7 @@ APP = "LaserGun"
 SRC = Path(__file__).resolve().parent
 VERSION = (SRC / "VERSION").read_text().strip() if (SRC / "VERSION").exists() else "?"
 MIN_PY = (3, 9)
-FILES = ["app.py", "desktop.py", "drill.py", "audio.py", "recovery.py", "camera.py", "camctl.py", "camdev.py", "circles.py", "game.py", "scoring.py", "storage.py", "run.py",
+FILES = ["app.py", "desktop.py", "drill.py", "audio.py", "recovery.py", "daylight.py", "framelab.py", "camera.py", "camctl.py", "camdev.py", "circles.py", "game.py", "scoring.py", "storage.py", "run.py",
          "installer.py", "VERSION", "requirements.txt", "README.md", "CHANGELOG.md",
          "LICENSE", "THIRD-PARTY-NOTICES.md"]
 DIRS = ["templates", "static", "scheiben", "assets"]

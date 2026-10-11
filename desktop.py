@@ -2151,6 +2151,12 @@ class Main(QMainWindow):
             sl.valueChanged.connect(lambda val, k=k: k.setText(str(val)))
             sl.sliderReleased.connect(lambda sl=sl, key=key: post_ui("/api/settings", {key: sl.value()}))
         self.k_noise = kv(L, "Rauschen / letzter Peak")
+        self.det = QComboBox()
+        for key, name in (("robust", "Robust (Standard)"), ("classic", "Klassisch (wie 2.1.0)"), ("experimental", "Experimentell (Tageslicht)")):
+            self.det.addItem(name, key)
+        self.det.currentIndexChanged.connect(lambda *_: self.det_changed())
+        L.addLayout(hrow(lab("Erkennungsart"), self.det, stretch=[1, 0]))
+        L.addWidget(lab("„Experimentell“ ist eine Erprobung für helle Scheiben bei Tageslicht; Robust bleibt der bewährte Standard."))
         self.snd = QCheckBox("Ton bei Treffer")
         self.snd.setChecked(True)
         self.snd.toggled.connect(lambda on: setattr(self.sound, "enabled", on))
@@ -2487,8 +2493,23 @@ class Main(QMainWindow):
         if not last and m not in ("simresult", "gameresult"):
             self.last_hit = 0
 
+    def det_changed(self):
+        if getattr(self, "det_loading", False):
+            return
+        r = post_ui("/api/settings", {"detector": self.det.currentData()})
+        if r.get("error"):
+            self.det_load(core.settings)
+
+    def det_load(self, s):
+        self.det_loading = True
+        try:
+            set_combo(self.det, s.get("detector", "robust"))
+        finally:
+            self.det_loading = False
+
     def load_settings(self, st):
         s = st["settings"]
+        self.det_load(s)
         for sl, key in ((self.thr, "threshold"), (self.area, "min_area"), (self.cd, "cooldown_ms")):
             sl.setValue(int(s[key]))
         self.frame_load(s)

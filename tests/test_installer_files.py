@@ -37,7 +37,7 @@ class InstallerFiles(unittest.TestCase):
 
     def test_new_modules_of_2_2_5_and_2_4_0_are_listed(self):
         text = (ROOT / "installer.py").read_text(encoding="utf-8")
-        for name in ("drill.py", "audio.py", "recovery.py"):
+        for name in ("drill.py", "audio.py", "recovery.py", "daylight.py", "framelab.py"):
             self.assertIn(f'"{name}"', text)
 
 
