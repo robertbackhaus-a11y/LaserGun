@@ -23,10 +23,12 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import cv2
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file
 from flask import session as fsession
+from werkzeug.exceptions import HTTPException
 
 import circles
 import game as wild
@@ -289,9 +291,111 @@ app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
 # --- Netzwerkzugriff -----------------------------------------------------------
 def is_local():
     try:
-        return ipaddress.ip_address((request.remote_addr or "").split("%")[0]).is_loopback
+        ip = ipaddress.ip_address((request.remote_addr or "").split("%")[0])
     except ValueError:
         return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip       # ::ffff:127.0.0.1 (Dual-Stack) gilt als lokal
+    return ip.is_loopback
+
+
+# --- Browser-Schutz (SEC-01) ---------------------------------------------------------
+# Schützt die Schreib-API vor fremden Webseiten im Browser des Nutzers (Cross-Site-Anfragen) und vor DNS-Rebinding.
+# Die Qt-Oberfläche (Flask-Testclient), run.py (urllib) und Werkzeuge wie curl senden keinen Origin-Header und
+# bleiben unberührt. Erlaubte Host-Namen: localhost, IP-Adressen, Rechnername (auch .local) und die Liste in der
+# Umgebungsvariablen LASERGUN_ALLOWED_HOSTS (kommagetrennt, z. B. für einen DNS-Namen im Heimnetz).
+STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
+DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+class ApiError(Exception):
+    """Fehler mit HTTP-Status; wird als {"error": "..."} ausgeliefert."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+def _split_authority(value):
+    """(Hostname klein, Port|None) aus 'host[:port]'; None bei ungültiger Angabe."""
+    if not value or any(ch in value for ch in "@/\\ \t\r\n"):
+        return None
+    try:
+        parts = urlsplit("//" + value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return host.rstrip(".").lower(), port
+
+
+def _own_host_names():
+    names = set()
+    try:
+        own = socket.gethostname().strip().lower()
+    except OSError:
+        own = ""
+    if own:
+        names.update((own, own + ".local"))
+    extra = os.environ.get("LASERGUN_ALLOWED_HOSTS", "")
+    names.update(x.strip().lower().rstrip(".") for x in extra.split(",") if x.strip())
+    return names
+
+
+def _host_allowed(host):
+    if host == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)                    # IP-Adressen können nicht per DNS umgebogen werden
+        return True
+    except ValueError:
+        return host in _own_host_names()
+
+
+def _deny(status, message):
+    if request.path.startswith("/api/") or request.method not in ("GET", "HEAD"):
+        return jsonify(error=message), status
+    return Response(message, status, mimetype="text/plain; charset=utf-8")
+
+
+def _browser_guard():
+    """None = zulässig, sonst Fehlerantwort."""
+    auth = _split_authority(request.host)
+    if auth is None:
+        return _deny(400, "Ungültiger Host-Header.")
+    host, port = auth
+    if not _host_allowed(host) or (port is not None and port != BIND["port"]):
+        return _deny(403, "Host nicht erlaubt (weitere Namen: Umgebungsvariable LASERGUN_ALLOWED_HOSTS).")
+    if request.method not in STATE_CHANGING:
+        return None
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return _deny(403, "Anfrage von fremder Webseite abgelehnt.")
+    origin = request.headers.get("Origin")
+    if origin is not None:                            # Browser senden Origin bei jeder schreibenden Anfrage
+        try:
+            o = urlsplit(origin)
+            o_host, o_port = (o.hostname or "").rstrip(".").lower(), o.port
+        except ValueError:
+            return _deny(403, "Ungültiger Origin-Header.")
+        scheme = o.scheme if o.scheme in DEFAULT_PORT else None
+        if (scheme is None or o_host != host
+                or (o_port or DEFAULT_PORT[scheme]) != (port or DEFAULT_PORT[scheme])):
+            return _deny(403, "Anfrage von fremdem Origin abgelehnt.")
+    if request.content_length or request.headers.get("Transfer-Encoding"):
+        wanted = "application/x-www-form-urlencoded" if request.path == "/login" else "application/json"
+        if request.mimetype != wanted:
+            return _deny(415, f"Content-Type {wanted} erforderlich.")
+    return None
+
+
+def json_body():
+    """Erwartet einen JSON-Objekt-Body mit Content-Type application/json."""
+    if request.mimetype != "application/json":
+        raise ApiError(415, "Content-Type application/json erforderlich.")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError(400, "Ungültiges JSON: ein Objekt wird erwartet.")
+    return data
 
 
 def _pw_hash(pw, salt=None):
@@ -346,8 +450,23 @@ def settings_public():
     return {k: v for k, v in settings.items() if k not in ("net_pw",)}
 
 
+@app.errorhandler(ApiError)
+def _api_error(e):
+    return jsonify(error=e.message), e.status
+
+
+@app.errorhandler(HTTPException)
+def _http_error(e):
+    if request.path.startswith("/api/"):
+        return jsonify(error=e.description or e.name), e.code
+    return e
+
+
 @app.before_request
 def guard():
+    denied = _browser_guard()
+    if denied is not None:
+        return denied
     if is_local():
         return None
     if not settings.get("net_enabled"):
@@ -393,7 +512,7 @@ def license_page():
 
 @app.post("/api/net")
 def api_net():
-    b = request.get_json(force=True)
+    b = json_body()
     if "enabled" in b:
         settings["net_enabled"] = bool(b["enabled"])
     if b.get("clear_pw"):
@@ -499,7 +618,7 @@ def api_state():
 @app.post("/api/fit")
 def api_fit():
     fw, fh = cam.size
-    return jsonify(Target.from_dict(request.get_json(force=True), fw, fh).to_dict())
+    return jsonify(Target.from_dict(json_body(), fw, fh).to_dict())
 
 
 @app.get("/api/targets/last")
@@ -511,7 +630,7 @@ def api_last_targets():
 @app.post("/api/session/start")
 def api_start():
     global session
-    body = request.get_json(force=True)
+    body = json_body()
     fw, fh = cam.size
     tl = [t for t in (Target.from_dict(d, fw, fh) for d in body.get("targets", [])) if t.valid]
     if not tl:
@@ -568,7 +687,7 @@ def api_test_clear():
 
 @app.post("/api/settings")
 def api_settings():
-    b = request.get_json(force=True)
+    b = json_body()
     for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)):
         if key in b:
             settings[key] = max(lo, min(hi, int(b[key])))
@@ -584,7 +703,7 @@ def api_cameras():
 
 @app.post("/api/camera")
 def api_camera():
-    b = request.get_json(force=True)
+    b = json_body()
     idx = int(b.get("index", settings["camera_index"]))
     settings["camera_index"] = idx
     if "name" in b:
@@ -614,7 +733,7 @@ def diag():
 
 @app.post("/api/exposure")
 def api_exposure():
-    b = request.get_json(force=True)
+    b = json_body()
     settings["auto_exposure"] = bool(b.get("auto", settings["auto_exposure"]))
     for key in ("exposure", "gain", "uvc_device"):
         if key in b:
@@ -637,7 +756,7 @@ def _sim_prepare(b):
 @app.post("/api/sim/preview")
 def api_sim_preview():
     try:
-        cfg, _, chk, geom = _sim_prepare(request.get_json(force=True))
+        cfg, _, chk, geom = _sim_prepare(json_body())
     except ValueError as e:
         return jsonify(ok=False, error=str(e))
     return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
@@ -646,7 +765,7 @@ def api_sim_preview():
 @app.post("/api/sim/start")
 def api_sim_start():
     global sim, sim_result
-    b = request.get_json(force=True)
+    b = json_body()
     try:
         cfg, geo, chk, geom = _sim_prepare(b)
     except ValueError as e:
@@ -753,7 +872,7 @@ def api_game_options():
 
 @app.post("/api/game/style")
 def api_game_style():
-    settings["game_style"] = wild.style_norm(request.get_json(force=True))
+    settings["game_style"] = wild.style_norm(json_body())
     save_settings()
     return jsonify(ok=True, style=settings["game_style"])
 
@@ -761,7 +880,7 @@ def api_game_style():
 @app.post("/api/game/preview")
 def api_game_preview():
     try:
-        cfg, _, chk, geom = _gm_prepare(request.get_json(force=True))
+        cfg, _, chk, geom = _gm_prepare(json_body())
     except ValueError as e:
         return jsonify(ok=False, error=str(e))
     return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
@@ -771,7 +890,7 @@ def api_game_preview():
 def api_game_start():
     global gm, gm_result
     try:
-        cfg, geo, chk, geom = _gm_prepare(request.get_json(force=True))
+        cfg, geo, chk, geom = _gm_prepare(json_body())
     except ValueError as e:
         return jsonify(error=str(e)), 400
     if not chk["fits"]:

@@ -96,6 +96,8 @@ Tab **Einstellungen › Netzwerk** im Programmfenster (in der Browser-Oberfläch
 
 Unverschlüsseltes HTTP – nur im eigenen Netz nutzen. Freigabe aus = andere Geräte werden abgewiesen (sofort).
 
+Zum Schutz vor fremden Webseiten und DNS-Rebinding akzeptiert die Weboberfläche nur Anfragen an `localhost`, IP-Adressen und den Rechnernamen (auch `<name>.local`). Weitere DNS-Namen (z. B. `trainingspc.fritz.box`) in der Umgebungsvariablen `LASERGUN_ALLOWED_HOSTS` eintragen (kommagetrennt). Schreibende Browser-Anfragen müssen vom selben Ursprung stammen und `application/json` verwenden.
+
 ## Lizenz
 
 Copyright © 2026 Christian Holz.
