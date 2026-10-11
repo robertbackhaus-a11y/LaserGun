@@ -17,8 +17,8 @@ from tests.test_drill_api import ZONES, DrillCase
 
 PROGRAMS = ("free", "sim", "game", "drill")
 RING = {"kind": "ring", "outer": 1, "points": [[0.4, 0.3], [0.6, 0.3], [0.6, 0.7], [0.4, 0.7]]}
-SIM = {"corners": scale_corners(), "real": 5, "sim": 25, "stage": 0, "n": 5}
-GAME = {"corners": scale_corners(), "ex": "sau_front", "real": 3, "sim": 10, "n": 5}
+SIM = {"corners": scale_corners(ox=350, oy=100), "real": 5, "sim": 25, "stage": 0, "n": 5}
+GAME = {"corners": scale_corners(ox=350, oy=100), "ex": "sau_front", "real": 3, "sim": 10, "n": 5}
 
 
 class Programs(DrillCase):
@@ -386,7 +386,7 @@ class Persistence(Programs):
         """Je Programm eine reguläre Einheit mit festen Schüssen; liefert die gemeldeten Ergebnisse."""
         out = {}
         self.assertEqual(self.start("free")[0], 200)
-        for x in (0.5, 0.45, 0.9):
+        for x in (0.5, 0.45, 0.62):                                          # Treffer, Treffer, Fehlschuss im Rand des Zielbereichs
             app.on_hit(x, 0.5, 100)
         self.assertEqual(self.stop("free")[0], 200)
         self.assertEqual(self.start("sim")[0], 200)

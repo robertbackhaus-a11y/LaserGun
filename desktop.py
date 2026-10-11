@@ -333,6 +333,18 @@ def draw_shot(p, r, s, latest, color):
         p.drawEllipse(q, 12, 12)
 
 
+def draw_area(p, r, area):
+    """Zielbereich als gestricheltes Rechteck: Treffer außerhalb (Spiegelungen) zählen nicht."""
+    if area:
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(QColor(255, 255, 255, 120), 1.2, [2, 5]))
+        p.drawRect(QRectF(qpt(r, area[0], area[1]), qpt(r, area[2], area[3])))
+
+
+def area_of(*point_lists):
+    return core.drillmod.hit_area([{"points": pts} for pts in point_lists if len(pts) >= 3])
+
+
 def draw_corners(p, r, corners):
     p.setFont(mono(10))
     for i, (x, y) in enumerate(corners):
@@ -683,6 +695,7 @@ class FreeMode:
         tl = st["session"]["targets"] if (mode == "run" and st and st.get("session")) else self.targets
         for i, t in enumerate(tl):
             draw_target(p, r, t, i)
+        draw_area(p, r, area_of(*(t["points"] for t in tl if isinstance(t, dict) and isinstance(t.get("points"), list))))
         if mode == "setup" and self.cur:
             p.setPen(pen("#ffffff", 1.5, [5, 4]))
             p.setBrush(Qt.NoBrush)
@@ -936,7 +949,9 @@ class SimMode:
             g, shots, stats = st["sim"]["geom"], st["sim"]["shots"], st["sim"]["stats"]
         elif st and st.get("sim_result"):
             g, shots, stats = st["sim_result"]["geom"], st["sim_result"]["shots"], st["sim_result"]["stats"]
-        draw_corners(p, r, self.corners if mode == "simsetup" else (g["corners"] if g else []))
+        corners = self.corners if mode == "simsetup" else (g["corners"] if g else [])
+        draw_corners(p, r, corners)
+        draw_area(p, r, area_of(corners) if len(corners) == 4 else None)
         if g:
             p.setBrush(Qt.NoBrush)
             p.setPen(pen(C["blue"], 1.5))
@@ -1272,7 +1287,9 @@ class GameMode:
             g, shots, stats = st["game"]["geom"], st["game"]["shots"], st["game"]["stats"]
         elif st and st.get("game_result"):
             g, shots, stats = st["game_result"]["geom"], st["game_result"]["shots"], st["game_result"]["stats"]
-        draw_corners(p, r, self.corners if mode == "gamesetup" else (g["corners"] if g else []))
+        corners = self.corners if mode == "gamesetup" else (g["corners"] if g else [])
+        draw_corners(p, r, corners)
+        draw_area(p, r, area_of(corners) if len(corners) == 4 else None)
         if g:
             p.setBrush(Qt.NoBrush)
             p.setPen(pen(QColor(63, 182, 255, 130), 1, [4, 4]))
@@ -1606,11 +1623,7 @@ class DrillMode:
                 ys = [y for _, y in z["points"]]
                 p.setFont(mono(11))
                 p.drawText(qpt(r, cx, min(ys)) + QPointF(-4, 16), cls)
-        area = core.drillmod.hit_area(zones)
-        if area:                                                   # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
-            p.setBrush(Qt.NoBrush)
-            p.setPen(pen(QColor(255, 255, 255, 120), 1.2, [2, 5]))
-            p.drawRect(QRectF(qpt(r, area[0], area[1]), qpt(r, area[2], area[3])))
+        draw_area(p, r, core.drillmod.hit_area(zones))              # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
         if mode == "drillsetup" and self.cur:
             col = QColor(self.ZCOL[self.cls])
             p.setBrush(Qt.NoBrush)

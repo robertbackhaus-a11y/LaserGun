@@ -293,6 +293,15 @@ def _mark_epoch():
     _epoch_t = time.monotonic()
 
 
+def _area_of_points(*point_lists):
+    """Zielbereich einer Einheit (Rechteck um die Punkte plus Rand, siehe drill.hit_area); Treffer außerhalb zählen nicht."""
+    return drillmod.hit_area([{"points": pts} for pts in point_lists])
+
+
+def _outside(area, nx, ny):
+    return bool(area) and not (area[0] <= nx <= area[2] and area[1] <= ny <= area[3])
+
+
 def _stored(fn, *args, default=None):
     """Datenbankzugriff während einer laufenden Einheit. Ein Fehler wird protokolliert und gemeldet (``storage`` im Zustand),
     bricht die Einheit aber nicht ab und lässt keinen halb beendeten Zustand zurück: Die Daten bleiben im Speicher sichtbar."""
@@ -351,6 +360,11 @@ def on_hit(nx, ny, peak):
         _seq += 1
         h = {"id": _seq, "x": round(nx, 5), "y": round(ny, 5), "ts": time.time(),
              "peak": peak, "target": None, "score": None, "t": t}
+        unit = None if dr else (sim or gm or session)
+        if unit and _outside(unit.get("area"), nx, ny):
+            test_hits.append(h)                        # außerhalb des Zielbereichs (meist Spiegelung): nur anzeigen, nicht werten
+            del test_hits[:-25]
+            return
         if dr:
             if not dr["engine"].hit(h):                # Pause/Ende: wie ein Treffer ohne Session nur anzeigen
                 test_hits.append(h)
@@ -1123,7 +1137,7 @@ def api_start():
         started = time.time()
         sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
         frame = cam.get_frame()              # Bild genau zum Start dieser Einheit (Kopie)
-        session = {"id": sid, "started": started, "note": note, "targets": tl}
+        session = {"id": sid, "started": started, "note": note, "targets": tl, "area": _area_of_points(*(t.points for t in tl))}
         hits.clear()
         test_hits.clear()
         _storage_error = None
@@ -1291,7 +1305,7 @@ def api_sim_start():
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
         sid = storage.sim_create(time.time(), cfg)
-        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
+        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
         sim_result = None
         test_hits.clear()
         _storage_error = None
@@ -1579,7 +1593,7 @@ def api_game_start():
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)
         gid = storage.game_create(time.time(), cfg)
-        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
+        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
         gm_result = None
         test_hits.clear()
         _storage_error = None

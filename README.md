@@ -15,6 +15,8 @@ Das Programm wird im Tab *Training* oben ausgewählt (Reihenfolge in der Auswahl
 
 Alle Modi nutzen dieselbe Kamera und dieselbe Treffererkennung. Die Ergebnisse stehen im *Verlauf*.
 
+**Zielbereich:** In jedem Programm zählen nur Treffer innerhalb eines Zielbereichs: dem Rechteck um die Ziele (Freies Training), um die vier Eckmarken des Blatts (Distanzsimulation, Fangschuss) bzw. um die Zonen (Reaktion), jeweils mit 25 % Rand. Es ist im Kamerabild gestrichelt eingezeichnet. Treffer weiter außen, zum Beispiel Spiegelungen am Bildrand, werden nur als Testtreffer angezeigt und nicht gewertet. Ein Schuss, der weiter als der Rand neben der Scheibe landet, wird deshalb nicht als Fehlschuss gezählt.
+
 ## Oberfläche
 
 Ab 2.0 startet LaserGun als **eigenes Programmfenster** (Qt/PySide6) – links Kamerabild, rechts die Tabs *Training* und *Einstellungen*, unten *Verlauf öffnen*.

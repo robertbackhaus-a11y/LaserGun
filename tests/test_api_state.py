@@ -92,7 +92,7 @@ class FreeTraining(ApiCase):
 
         app.on_hit(640 / 1280, 360 / 720, 120)                       # Mitte → 10
         app.on_hit((640 + 55) / 1280, 360 / 720, 110)                # r ≈ 0,55 → 5
-        app.on_hit(0.05, 0.05, 90)                                   # daneben → kein Ziel
+        app.on_hit(0.60, 0.50, 90)                                   # daneben (im Zielbereich) → kein Ziel; weit außerhalb wäre nur ein Testtreffer
         hits = self.state()["hits"]
         self.assertEqual([(h["target"], h["score"]) for h in hits], [(0, 10), (0, 5), (None, None)])
         self.assertEqual(set(hits[0]), {"id", "x", "y", "target", "score", "peak"})
