@@ -2,7 +2,7 @@
 
 Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.2.0 ist abgeschlossen** (Tag `v2.2.0`, Merge-Commit `4f594ea`), davor **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.1.0 brachte Kameramodus und Bildrate, 2.2.0 die robustere Lasererkennung (CV-08, CV-09). Die geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
+**Status:** Version **2.2.5 ist abgeschlossen** (Tag `v2.2.5`, Merge-Commit `746c170`), davor **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.2.5 brachte das Reaktionstraining als vierten Trainingsmodus. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
 
 ## Leitlinien
 
@@ -11,6 +11,28 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Vor jeder Änderung Regressionstest, eigener Branch/PR, Review, messbare Abnahme; Datenbankmigrationen mit Backup und Migrationsprüfung.
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
+
+## Status nach 2.2.5
+
+### 2.2.5 – Abgeschlossen (Reaktionstraining)
+
+- ✔ Reaktionstraining als vierter Trainingsmodus in der Qt-Desktop-Oberfläche (die Browser-Oberfläche hat ihn nicht)
+- ✔ Zufälliges akustisches Startsignal (Standard 2–5 s, einstellbar) und Reaktionszeitmessung bis zum erkannten Lasertreffer
+- ✔ A/C/D-Zonen als Polygone (Vorrang A vor C vor D) mit konfigurierbaren Strafzeiten (A 0 / C 0,5 / D 1,5 / Fehl 2,5 s)
+- ✔ Fehlstart- (Runde wird wiederholt) und Zeitlimitbehandlung; ohne mögliches Startsignal endet das Training mit einer Fehlermeldung statt einer Scheinmessung
+- ✔ Statistik (Ø, Bestzeit, Median, Streuung, Gesamtzeit) und Trainingshistorie mit Anzeige gespeicherter Serien, Löschen mit Bestätigung
+- ✔ Sichere Integration in die vorhandene API (`/api/drill/*` mit Herkunfts-, JSON-, Rollen- und Eingabeprüfung); die vier Programme schließen sich gegenseitig aus
+- ✔ Datenbankerweiterung ohne Verlust bestehender Trainingsdaten: die Tabellen `drill_series` und `drill_shots` werden beim Start additiv angelegt, bestehende Tabellen bleiben unverändert (Test mit Alt-Datenbank)
+- ✔ Thread-Synchronisation (Zustand hinter einer Condition, Rückrufe und Ton außerhalb) und gemeinsame monotone Zeitbasis für Kamera- und Audioereignisse; Treffer werden nach ihrem Bildzeitpunkt vor oder nach dem Signal eingeordnet
+- Optionale Audioausgabe über `sounddevice` (Installer installiert sie getrennt), sonst Systemplayer
+- 452 automatisierte Tests lokal (vorher 368; **keine CI**); Praxistest durch den Anwender abgeschlossen und abgenommen
+
+### Bekannte Messunsicherheit des Reaktionstrainings
+
+- Die Reaktionszeit ist eine **anwendungsseitige Messung, nicht kalibriert**. Gemessen wird bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat, nicht bis zur Belichtung; Puffer von Kamera und Treiber sowie die Verzögerung der Audioausgabe sind nicht enthalten (nur über den Zeitausgleich korrigierbar). Die Bildrate begrenzt die Auflösung (bei 30 fps ca. 33 ms)
+- Die Unsicherheit des Startsignals ist geschätzt (± 10 ms mit `sounddevice`, ± 80 ms mit Systemplayer), nicht gemessen. Am Praxisaufbau (MME-Schnittstelle, USB-Audio) meldete das Gerät eine Ausgabelatenz von 96 ms; der Schätzwert von ± 10 ms ist dort vermutlich zu optimistisch. Ein Wechsel auf eine genauere Audioschnittstelle (zum Beispiel WASAPI) ist nicht untersucht
+- Es gibt keine unabhängige Kalibrierung der gesamten Messstrecke. Die Zeiten eignen sich für Vergleiche am selben Aufbau, nicht als absolute Millisekundenwerte
+- Weitere Treffer in derselben Runde werden ignoriert
 
 ## Status nach 2.2.0
 
@@ -29,7 +51,7 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - **Spiegelungen:** Eine kleine gesättigte Spiegelung (zum Beispiel Bildglas) ist von einem weißen Laserpunkt nicht zu unterscheiden und kann einen Treffer auslösen, wenn sich dabei nicht die ganze Bildhelligkeit ändert. Eine Begrenzung der Erkennung auf die Zielfläche wurde erwogen, aber nicht umgesetzt (Fehlschüsse neben der Scheibe und der Betrieb ohne Session müssten geklärt werden)
 - **Gesättigte Fläche:** Auf einer bereits weißen, gesättigten Fläche gibt es keinen Helligkeitsanstieg
 - **Bewegung:** Direkt am Rand eines bewegten Objekts kann ein Treffer unterdrückt werden; erscheint ein Gegenstand im Bild, kann in diesem Bild kein Treffer gemeldet werden
-- Das für 2.2.5 vorgesehene isolierte Reaktionstraining ist ein eigenständiges, noch nicht implementiertes Arbeitspaket und nicht Teil von 2.2.0
+- Das für 2.2.5 vorgesehene Reaktionstraining war nicht Teil von 2.2.0 und ist in 2.2.5 umgesetzt (siehe oben)
 
 ## Status nach 2.1.0
 
