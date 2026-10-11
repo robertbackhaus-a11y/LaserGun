@@ -15,6 +15,8 @@ Das Programm wird im Tab *Training* oben ausgewählt (Reihenfolge in der Auswahl
 
 Alle Modi nutzen dieselbe Kamera und dieselbe Treffererkennung. Die Ergebnisse stehen im *Verlauf*.
 
+**Zielbereich:** In jedem Programm zählen nur Treffer innerhalb eines Zielbereichs: dem Rechteck um die Ziele (Freies Training), um die vier Eckmarken des Blatts (Distanzsimulation, Fangschuss) bzw. um die Zonen (Reaktion), jeweils mit 25 % Rand. Es ist im Kamerabild gestrichelt eingezeichnet. Treffer weiter außen, zum Beispiel Spiegelungen am Bildrand, werden nur als Testtreffer angezeigt und nicht gewertet. Ein Schuss, der weiter als der Rand neben der Scheibe landet, wird deshalb nicht als Fehlschuss gezählt. Der Zielbereich selbst ist fest; nur die Darstellung des Rahmens ist einstellbar (siehe „Anzeige des Zielbereichsrahmens“).
+
 ## Oberfläche
 
 Ab 2.0 startet LaserGun als **eigenes Programmfenster** (Qt/PySide6) – links Kamerabild, rechts die Tabs *Training* und *Einstellungen*, unten *Verlauf öffnen*.
@@ -128,11 +130,27 @@ Programm **Reaktion (Zufalls-Startsignal)** – **nur im Programmfenster (Qt)**,
 1. Scheibe aufhängen, Distanz wählen.
 2. Zonen aufziehen: Klasse **A / C / D** wählen, Eckpunkte im Kamerabild anklicken, „Zone abschließen“ (Enter). Mehrere A-Zonen sind möglich (Kopf, Brust, Becken). Vorrang A vor C vor D; ein Treffer genau auf der Zonenkante zählt als getroffen. „Letzte“ lädt die zuletzt benutzten Zonen.
 3. Mit „Ton testen“ die Audioausgabe prüfen, dann **Serie starten** (Leertaste). Je Runde: Pause, zufällige Wartezeit (Standard 2–5 s), Startsignal, Zeit bis zum Lasertreffer.
-4. Wertung je Schuss: Reaktionszeit + Strafzeit der Zone (A +0, C +0,5, D +1,5, Fehl und Zeitlimit +2,5 s – einstellbar). Ein Treffer vor dem Signal ist ein **Fehlstart**; die Runde wird wiederholt. Esc bricht ab. Je Runde zählt nur der erste Treffer; ohne Treffer innerhalb des Zeitlimits gilt die Runde als überschritten (Strafzeit Fehl). Nach der Serie zeigt das Ergebnis Ø-Reaktionszeit, Bestzeit, Median, Streuung, Gesamtzeit mit Strafe, die Verteilung auf A / C / D / Fehl und die Zahl der Fehlstarts. Abgeschlossene und abgebrochene Serien stehen im *Verlauf* unter „Reaktion“ (Auswahl einer Serie zeigt alle Schüsse; Löschen verlangt eine Bestätigung).
+4. Wertung je Schuss: Reaktionszeit + Strafzeit der Zone (A +0, C +0,5, D +1,5, Fehl und Zeitlimit +2,5 s – einstellbar). Ein Treffer vor dem Signal ist ein **Fehlstart**; die Runde wird wiederholt. Das gilt nur im **Zielbereich** (gestrichelter Rahmen um die Zonen, 25 % Rand): Treffer weiter außen, etwa Spiegelungen am Bildrand, zählen vor dem Signal nicht und werden nur als Testtreffer angezeigt. Esc bricht ab. Je Runde zählt nur der erste Treffer; ohne Treffer innerhalb des Zeitlimits gilt die Runde als überschritten (Strafzeit Fehl). Nach der Serie zeigt das Ergebnis Ø-Reaktionszeit, Bestzeit, Median, Streuung, Gesamtzeit mit Strafe, die Verteilung auf A / C / D / Fehl und die Zahl der Fehlstarts. Abgeschlossene und abgebrochene Serien stehen im *Verlauf* unter „Reaktion“ (Auswahl einer Serie zeigt alle Schüsse; Löschen verlangt eine Bestätigung).
 
 **Messgenauigkeit:** Die Zeit ist eine anwendungsseitige Messung, keine kalibrierte. Gemessen wird vom Beginn des Startsignals bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat; beide Zeiten stammen von derselben monotonen Uhr. Nicht enthalten sind die Verzögerung von Kamera und Treiber (Puffer, Belichtung) und die des Lautsprechers (bei Bluetooth deutlich). Abgezogen wird die halbe Belichtungszeit (Sollwert) und ein einstellbarer Zeitausgleich. Die Auflösung ist durch den Bildabstand begrenzt (bei 30 fps ca. 33 ms). Mit `sounddevice` (PortAudio) wird der Ton-Zeitpunkt aus der Ausgabezeit des Audiogeräts abgeleitet, die Unsicherheit ist mit ca. ± 10 ms geschätzt; ohne `sounddevice` startet ein Systemplayer mit geschätzter Latenz (ca. ± 80 ms). Beide Werte sind Schätzungen und nicht gemessen. Für Vergleiche zwischen Serien am selben Aufbau ist die Messung brauchbar, für absolute Zeiten nicht ohne eigene Kalibrierung.
 
 Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
+
+## Anzeige des Zielbereichsrahmens
+
+**Sichtbarer Rahmen und aktiver Zielbereich sind zwei verschiedene Dinge.** Der *aktive Zielbereich* ist das berechnete Rechteck (um Ziele, Blatt bzw. Zonen, plus 25 % Rand, mindestens 5 % des Bildes): Nur Treffer darin werden gewertet, Treffer außerhalb (Spiegelungen) sind nur Testtreffer, Fehlschüsse darin zählen wie gewohnt. Dieser Bereich ist fest und nicht einstellbar. Der *sichtbare Rahmen* ist lediglich seine Einzeichnung im Kamerabild. Die Einstellungen unten ändern nur diese Darstellung, in allen vier Programmen gleich. Ist der Rahmen ausgeblendet, gilt der Zielbereich unverändert weiter: Treffer außerhalb werden weiter ignoriert, und Erkennung, Schusszählung und Wertung bleiben gleich.
+
+Einstellbar im Programmfenster unter *Einstellungen › Anzeige Zielbereichsrahmen* (die Änderung ist sofort in der Kameravorschau sichtbar und wird gespeichert; „Standard wiederherstellen“ setzt alles zurück) oder in `data/settings.json` (LaserGun vorher beenden):
+
+| Einstellung | Schlüssel | Standard | Werte |
+|---|---|---|---|
+| Rahmen anzeigen | `area_frame_show` | `true` | `true`/`false` |
+| Linienfarbe | `area_frame_color` | `"#ffffff"` (weiß) | `"#rrggbb"` |
+| Deckkraft | `area_frame_alpha` | `47` (= Alpha 120 von 255) | 0–100 % |
+| Linienstärke | `area_frame_width` | `1.2` | 0,5–6,0 Bildpunkte |
+| Strichmuster | `area_frame_style` | `"dash"` (gestrichelt) | `solid` durchgezogen · `dash` gestrichelt · `long` lang gestrichelt · `dot` gepunktet |
+
+Die Standardwerte sind die bisherige Darstellung. Über die Oberfläche eingegebene Zahlen werden auf den Bereich begrenzt, ungültige Typen oder Farben lehnt LaserGun ab; ungültige Werte in der Datei ersetzt es beim Start durch die Standardwerte und schreibt eine Warnung ins Protokoll. Der Rahmen erscheint nur im Programmfenster, nicht in der Browser-Ansicht.
 
 ## Empfindlichkeit einstellen
 
@@ -182,6 +200,7 @@ Die Software wird **ohne jede Gewährleistung** bereitgestellt. Lizenzen der ver
 
 `data/lasergun.db` (SQLite: Sessions, Treffer und die Serien von Distanzsimulation, Fangschuss und Reaktion), `data/snapshots/` (Kamerabild je Session), `data/settings.json`, `data/lasergun.log` (Protokoll).
 Backup = `data/` kopieren. Neue Tabellen legt LaserGun beim Start selbst an; vorhandene Trainingsdaten bleiben erhalten.
+Lässt sich beim Beenden einer Einheit nicht in die Datenbank schreiben (Datenträger voll, Datei gesperrt), beendet LaserGun die Einheit trotzdem, zeigt die Ergebnisse an und meldet in der Statusleiste „Speichern fehlgeschlagen“. Die Ergebnisse sind dann möglicherweise nicht dauerhaft gesichert. Ist die Datenbankdatei unlesbar, legt LaserGun sie als `lasergun.db.corrupt-<Zeit>` beiseite (nicht gelöscht) und beginnt mit einer neuen.
 
 ## Fehler
 
@@ -190,6 +209,8 @@ Backup = `data/` kopieren. Neue Tabellen legt LaserGun beim Start selbst an; vor
 | Kamera lässt sich nicht öffnen | Kamerarecht für Terminal, anderen Index probieren, andere Apps (FaceTime/Zoom) schließen |
 | Kamera startet nicht sauber / Bild hängt | App versucht es automatisch erneut. Sonst „Kamera neu verbinden“ (Kamera-Panel). Andere Apps mit Kamerazugriff schließen, USB direkt statt über Hub. iPhone-Kontinuitätskamera kann die Indizes verschieben |
 | Port belegt | `PORT=5055 python3 run.py` |
+| Meldung „Speichern fehlgeschlagen“ in der Statusleiste | Freien Platz und Schreibrechte für den Ordner `data/` prüfen, `data/lasergun.log` ansehen; die angezeigten Ergebnisse dieser Einheit kopieren, bevor LaserGun beendet wird |
+| Meldung „Der Anwendungsdienst antwortet nicht“ / „Unvollständige Antwort“ | Die Oberfläche zeigt den letzten gültigen Stand und erholt sich selbst, sobald der Dienst wieder antwortet; hält es an, LaserGun neu starten und `data/lasergun.log` prüfen |
 | Pakete kaputt | Installer erneut ausführen (legt `.venv` bei Bedarf neu an) |
 | Zugriff vom iPad/Handy | Panel Netzwerk → freigeben → neu starten (siehe oben) |
 | Reaktionstraining startet nicht / kein Startton | „Ton testen“ im Reaktions-Panel; Audioausgabe und Lautstärke prüfen; `sounddevice` bzw. unter Linux `libportaudio2` installieren (Installer erneut ausführen) oder ein Abspielprogramm bereitstellen. Ohne Startton wird nichts gemessen |

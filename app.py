@@ -14,6 +14,8 @@ import json
 import logging
 import logging.handlers
 import platform
+import re
+import sqlite3
 import math
 import os
 import secrets
@@ -30,7 +32,7 @@ import cv2
 import numpy as np
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file
 from flask import session as fsession
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, InternalServerError
 
 import circles
 import audio
@@ -69,6 +71,12 @@ DEFAULTS = {
     # Fangschuss
     "game_ex": "sau_front", "game_real": 3, "game_sim": 10, "game_n": 10, "game_corners": None,
     "game_style": None,
+    # Darstellung des gestrichelten Zielbereichsrahmens im Kamerabild – nur Anzeige, der Zielbereich selbst ist fest
+    "area_frame_show": True,       # Rahmen anzeigen (Treffer außerhalb des Bereichs werden unabhängig davon ignoriert)
+    "area_frame_color": "#ffffff",
+    "area_frame_alpha": 47,        # Deckkraft in % (47 % = Alpha 120 von 255, wie bisher)
+    "area_frame_width": 1.2,       # Linienstärke in Bildpunkten
+    "area_frame_style": "dash",    # solid · dash (Standard) · long · dot
     # Reaktionstraining (Zufalls-Beep)
     "drill_zones": [], "drill_distance": 3, "drill_n": 10, "drill_dmin": 2.0, "drill_dmax": 5.0,
     "drill_timeout": 4.0, "drill_pause": 3.0, "drill_comp_ms": 0, "drill_pen": None,
@@ -186,6 +194,8 @@ def _save_failed():
 # dann den tatsächlich gelieferten und zeigt ihn an.
 CAMERA_RESOLUTIONS = ((640, 480), (1280, 720), (1920, 1080))
 DEFAULT_RESOLUTION = (1280, 720)
+FRAME_STYLES = ("solid", "dash", "long", "dot")   # Strichmuster des Zielbereichsrahmens
+FRAME_WIDTH = (0.5, 6.0)                          # Linienstärke von … bis (Bildpunkte)
 
 
 settings = load_settings()
@@ -251,7 +261,55 @@ def _sanitize_drill_settings():
 
 
 _sanitize_drill_settings()
-storage.init()
+
+
+def _sanitize_frame_settings():
+    """Unbrauchbare Werte der Rahmendarstellung in den Einstellungen durch die Standardwerte ersetzen."""
+    def bad(key):
+        log.warning("Ungültiger Wert für %s (%r) – Standard %r", key, settings.get(key), DEFAULTS[key])
+        settings[key] = DEFAULTS[key]
+    if not isinstance(settings.get("area_frame_show"), bool):
+        bad("area_frame_show")
+    c = settings.get("area_frame_color")
+    if not (isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c)):
+        bad("area_frame_color")
+    else:
+        settings["area_frame_color"] = c.lower()
+    a = settings.get("area_frame_alpha")
+    if isinstance(a, bool) or not isinstance(a, (int, float)) or not math.isfinite(a) or not 0 <= a <= 100:
+        bad("area_frame_alpha")
+    else:
+        settings["area_frame_alpha"] = int(round(a))
+    w = settings.get("area_frame_width")
+    if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or not FRAME_WIDTH[0] <= w <= FRAME_WIDTH[1]:
+        bad("area_frame_width")
+    else:
+        settings["area_frame_width"] = round(float(w), 1)
+    if settings.get("area_frame_style") not in FRAME_STYLES:
+        bad("area_frame_style")
+
+
+_sanitize_frame_settings()
+
+
+def _init_storage():
+    """Datenbank anlegen bzw. öffnen. Eine unlesbare Datei (keine SQLite-Datenbank, beschädigt) wird nicht gelöscht, sondern als
+    ``lasergun.db.corrupt-<Zeit>`` beiseitegelegt, danach beginnt eine neue Datenbank – sonst ließe sich LaserGun nicht mehr starten.
+    Andere Fehler (gesperrt, Datenträger voll, keine Rechte) bewegen nichts und laufen zum Aufrufer."""
+    try:
+        storage.init()
+    except sqlite3.DatabaseError as e:
+        msg = str(e).lower()
+        if "not a database" not in msg and "malformed" not in msg:
+            log.error("Datenbank lässt sich nicht öffnen: %s", e)
+            raise
+        aside = storage.DB.with_name(f"{storage.DB.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+        log.error("Datenbank %s ist unlesbar (%s) – sie wird als %s beiseitegelegt, eine neue Datenbank beginnt", storage.DB, e, aside.name)
+        os.replace(storage.DB, aside)
+        storage.init()
+
+
+_init_storage()
 
 lock = threading.Lock()
 session = None   # {"id", "started", "note", "targets": [Target]}
@@ -264,6 +322,47 @@ gm = None          # laufende Fangschuss-Serie
 gm_result = None
 dr = None          # laufendes Reaktionstraining {"id", "cfg", "engine", "shots"}
 dr_result = None
+_epoch_t = 0.0     # time.monotonic() des letzten Starts/Endes einer Einheit: Treffer, deren Bild davor liegt, gehören nicht mehr dazu
+_storage_error = None   # {"error", "ts"}: letzter Speicherfehler während einer Einheit; bis zum nächsten erfolgreichen Start sichtbar
+
+
+def _mark_epoch():
+    global _epoch_t
+    _epoch_t = time.monotonic()
+
+
+def _area_of_points(*point_lists):
+    """Zielbereich einer Einheit (Rechteck um die Punkte plus Rand, siehe drill.hit_area); Treffer außerhalb zählen nicht."""
+    return drillmod.hit_area([{"points": pts} for pts in point_lists])
+
+
+def _outside(area, nx, ny):
+    return bool(area) and not (area[0] <= nx <= area[2] and area[1] <= ny <= area[3])
+
+
+def _stored(fn, *args, default=None):
+    """Datenbankzugriff während einer laufenden Einheit. Ein Fehler wird protokolliert und gemeldet (``storage`` im Zustand),
+    bricht die Einheit aber nicht ab und lässt keinen halb beendeten Zustand zurück: Die Daten bleiben im Speicher sichtbar."""
+    global _storage_error
+    try:
+        return fn(*args)
+    except sqlite3.Error:
+        log.exception("Speichern fehlgeschlagen (%s)", getattr(fn, "__name__", fn))
+        _storage_error = {"error": "Speichern fehlgeschlagen – die Daten dieser Einheit sind möglicherweise nicht dauerhaft "
+                                   "gesichert (Details im Protokoll).", "ts": time.time()}
+        return default
+
+
+def _memory_summary(sess, hs, ended):
+    """Zusammenfassung einer Session aus dem Speicher (wie storage.get_summary), falls die Datenbank sie nicht liefert."""
+    scored = sum(1 for h in hs if h["score"] is not None)
+    misses = sum(1 for h in hs if h["target"] is None)
+    has_ring = any(t.kind == "ring" for t in sess["targets"])
+    denom = scored + (misses if has_ring else 0)
+    total = sum(h["score"] for h in hs if h["score"] is not None)
+    return {"id": sess["id"], "started": sess["started"], "ended": ended, "note": sess["note"], "shots": len(hs), "total": total,
+            "scored": scored, "misses": misses, "avg": round(total / denom, 2) if has_ring and denom else None,
+            "n_targets": len(sess["targets"])}
 _beeper = None
 _beeper_lock = threading.Lock()
 
@@ -291,11 +390,19 @@ def classify(nx, ny):
 
 def on_hit(nx, ny, peak):
     global _seq
+    t = cam.hit_time if cam.hit_time is not None else time.monotonic()      # Bildzeitpunkt (monoton), auch für die Reaktionszeit
     with lock:
+        if t < _epoch_t:
+            log.debug("Verspäteter Treffer verworfen (Bild lag %.3f s vor dem Start/Ende der Einheit)", _epoch_t - t)
+            return
         _seq += 1
         h = {"id": _seq, "x": round(nx, 5), "y": round(ny, 5), "ts": time.time(),
-             "peak": peak, "target": None, "score": None,
-             "t": cam.hit_time if cam.hit_time is not None else time.monotonic()}   # Bildzeitpunkt (monoton) für die Reaktionszeit
+             "peak": peak, "target": None, "score": None, "t": t}
+        unit = None if dr else (sim or gm or session)
+        if unit and _outside(unit.get("area"), nx, ny):
+            test_hits.append(h)                        # außerhalb des Zielbereichs (meist Spiegelung): nur anzeigen, nicht werten
+            del test_hits[:-25]
+            return
         if dr:
             if not dr["engine"].hit(h):                # Pause/Ende: wie ein Treffer ohne Session nur anzeigen
                 test_hits.append(h)
@@ -306,7 +413,7 @@ def on_hit(nx, ny, peak):
             gm_shot(h)
         elif session:
             h["target"], h["score"] = classify(nx, ny)
-            h["db_id"] = storage.add_hit(session["id"], h)
+            h["db_id"] = _stored(storage.add_hit, session["id"], h)
             hits.append(h)
         else:
             test_hits.append(h)
@@ -319,7 +426,7 @@ def sim_shot(h):
     dx, dy = sim["geo"].to_mm(h["x"], h["y"])
     s = {"id": h["id"], "x": h["x"], "y": h["y"], "ts": h["ts"],
          "dx": round(dx, 2), "dy": round(dy, 2), "hit": math.hypot(dx, dy) <= c["r_eff"]}
-    s["db_id"] = storage.sim_add_shot(sim["id"], s)
+    s["db_id"] = _stored(storage.sim_add_shot, sim["id"], s)
     sim["shots"].append(s)
     if len(sim["shots"]) >= c["n"]:
         sim_close(True)
@@ -328,7 +435,7 @@ def sim_shot(h):
 def gm_shot(h):
     """Schuss der laufenden Fangschuss-Serie verbuchen (lock gehalten)."""
     s = {"id": h["id"], "x": h["x"], "y": h["y"], "ts": h["ts"], "peak": h["peak"], **gm["geo"].shot(h["x"], h["y"])}
-    s["db_id"] = storage.game_add_shot(gm["id"], s)
+    s["db_id"] = _stored(storage.game_add_shot, gm["id"], s)
     gm["shots"].append(s)
     if len(gm["shots"]) >= gm["cfg"]["n"]:
         gm_close(True)
@@ -349,11 +456,12 @@ def gm_close(complete):
     global gm, gm_result
     c = gm["cfg"]
     st = gm_stats()
-    storage.game_finish(gm["id"], time.time(), st, complete)
+    _stored(storage.game_finish, gm["id"], time.time(), st, complete)
     gm_result = {"id": gm["id"], "cfg": c, "stats": st, "complete": complete, "geom": gm["geom"],
                  "shots": [gm_pub(x) for x in gm["shots"]],
-                 "advice": wild.advice(storage.game_list(True), c["ex"], c["real"], c["sim"])}
+                 "advice": wild.advice(_stored(storage.game_list, True, default=[]), c["ex"], c["real"], c["sim"])}
     gm = None
+    _mark_epoch()
 
 
 def gm_public(g=None):
@@ -374,7 +482,7 @@ def dr_shot(s):
         if not dr:
             return
         s["id"] = len(dr["shots"]) + 1
-        s["db_id"] = storage.drill_add_shot(dr["id"], s)
+        s["db_id"] = _stored(storage.drill_add_shot, dr["id"], s)
         dr["shots"].append(s)
 
 
@@ -387,13 +495,14 @@ def dr_done(complete):
         st = drillmod.stats(dr["shots"], dr["cfg"]["pen"])
         error = dr["engine"].error
         if dr["shots"]:
-            storage.drill_finish(dr["id"], time.time(), st, complete)
+            _stored(storage.drill_finish, dr["id"], time.time(), st, complete)
         else:
-            storage.drill_delete(dr["id"])
+            _stored(storage.drill_delete, dr["id"])
         dr_result = ({"id": dr["id"], "cfg": dr["cfg"], "stats": st, "complete": complete, "error": error,
                       "shots": [dr_pub(x) for x in dr["shots"]]}
                      if dr["shots"] or error else None)
         dr = None
+        _mark_epoch()
 
 
 def dr_public(d=None):
@@ -414,11 +523,12 @@ def sim_close(complete):
     c = sim["cfg"]
     st = sim_stats(sim["shots"], c)
     st["mpi_norm"] = mpi_norm(sim["geo"], st)
-    storage.sim_finish(sim["id"], time.time(), st, complete)
-    rec = circles.recommend(storage.sim_list(True), c["sim"])
+    _stored(storage.sim_finish, sim["id"], time.time(), st, complete)
+    rec = circles.recommend(_stored(storage.sim_list, True, default=[]), c["sim"])
     sim_result = {"id": sim["id"], "cfg": c, "stats": st, "rec": rec, "complete": complete,
                   "geom": sim["geom"], "shots": [sim_pub(x) for x in sim["shots"]]}
     sim = None
+    _mark_epoch()
 
 
 def mpi_norm(geo, st):
@@ -823,6 +933,20 @@ def _api_error(e):
     return jsonify(error=e.message), e.status
 
 
+@app.errorhandler(sqlite3.Error)
+def _db_failure(e):
+    log.exception("Datenbankfehler bei %s %s", request.method, request.path)
+    return jsonify(error="Datenbankfehler – die Daten konnten nicht gelesen oder gespeichert werden (Details im Protokoll)."), 500
+
+
+@app.errorhandler(Exception)
+def _unexpected(e):
+    log.exception("Unerwarteter Fehler bei %s %s", request.method, request.path)
+    if request.path.startswith("/api/"):
+        return jsonify(error="Interner Fehler (Details im Protokoll)."), 500
+    return InternalServerError()
+
+
 @app.errorhandler(HTTPException)
 def _http_error(e):
     if request.path.startswith("/api/"):
@@ -948,7 +1072,8 @@ def _state_snapshot():
             "hits": list(hits), "test_hits": list(test_hits),
             "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result,
             "dr": None if not dr else {"id": dr["id"], "cfg": dr["cfg"], "engine": dr["engine"], "shots": list(dr["shots"])},
-            "dr_result": dr_result}
+            "dr_result": dr_result,
+            "storage": dict(_storage_error) if _storage_error else None}
 
 
 def pub(h):
@@ -997,7 +1122,7 @@ def api_state():
                    test_hits=[pub(h) for h in snap["test_hits"]],
                    sim=sim_public(snap["sim"]), sim_result=snap["sim_result"],
                    game=gm_public(snap["gm"]), game_result=snap["gm_result"],
-                   drill=dr_public(snap["dr"]), drill_result=snap["dr_result"],
+                   drill=dr_public(snap["dr"]), drill_result=snap["dr_result"], storage=snap["storage"],
                    game_style=wild.style_norm(settings.get("game_style")),
                    camera=cam.status(), settings=settings_public(), uvc=tool[0],
                    access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
@@ -1031,7 +1156,7 @@ def _save_snapshot(sid, frame):
 
 @app.post("/api/session/start")
 def api_start():
-    global session
+    global session, _storage_error
     body = json_body()
     fw, fh = cam.size
     raw_targets = body.get("targets", [])
@@ -1050,9 +1175,11 @@ def api_start():
         started = time.time()
         sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
         frame = cam.get_frame()              # Bild genau zum Start dieser Einheit (Kopie)
-        session = {"id": sid, "started": started, "note": note, "targets": tl}
+        session = {"id": sid, "started": started, "note": note, "targets": tl, "area": _area_of_points(*(t.points for t in tl))}
         hits.clear()
         test_hits.clear()
+        _storage_error = None
+        _mark_epoch()
     _save_snapshot(sid, frame)               # JPEG-Kodierung und Schreiben außerhalb des Locks
     return jsonify(ok=True, id=sid)
 
@@ -1063,23 +1190,25 @@ def api_stop():
     with lock:
         if not session:
             return jsonify(error="Keine Session aktiv."), 400
-        sid = session["id"]
+        sid, ended = session["id"], time.time()
         targets = [t.to_dict() for t in session["targets"]]
-        storage.end_session(sid, time.time())
+        _stored(storage.end_session, sid, ended)
+        summary = _stored(storage.get_summary, sid) or _memory_summary(session, hits, ended)
         session = None
         hits.clear()
-    return jsonify(ok=True, summary=storage.get_summary(sid), targets=targets)
+        _mark_epoch()
+    return jsonify(ok=True, summary=summary, targets=targets)
 
 
 @app.post("/api/hit/delete_last")
 def api_delete_last():
     with lock:
         if sim and sim["shots"]:
-            storage.sim_delete_shot(sim["shots"].pop()["db_id"])
+            _stored(storage.sim_delete_shot, sim["shots"].pop()["db_id"])
         elif gm and gm["shots"]:
-            storage.game_delete_shot(gm["shots"].pop()["db_id"])
+            _stored(storage.game_delete_shot, gm["shots"].pop()["db_id"])
         elif session and hits:
-            storage.delete_hit(hits.pop()["db_id"])
+            _stored(storage.delete_hit, hits.pop()["db_id"])
         elif test_hits:
             test_hits.pop()
     return jsonify(ok=True)
@@ -1097,6 +1226,21 @@ def api_settings():
     b = json_body()
     values = {key: max(lo, min(hi, int(_num(b[key], key))))
               for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)) if key in b}
+    if "area_frame_show" in b:
+        values["area_frame_show"] = _bool(b["area_frame_show"], "area_frame_show")
+    if "area_frame_color" in b:
+        c = b["area_frame_color"]
+        if not (isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c)):
+            raise ApiError(400, "area_frame_color: Farbe als #rrggbb erwartet.")
+        values["area_frame_color"] = c.lower()
+    if "area_frame_style" in b:
+        if b["area_frame_style"] not in FRAME_STYLES:
+            raise ApiError(400, "area_frame_style: " + ", ".join(FRAME_STYLES) + " erwartet.")
+        values["area_frame_style"] = b["area_frame_style"]
+    if "area_frame_alpha" in b:
+        values["area_frame_alpha"] = max(0, min(100, int(round(_num(b["area_frame_alpha"], "area_frame_alpha")))))
+    if "area_frame_width" in b:
+        values["area_frame_width"] = round(max(FRAME_WIDTH[0], min(FRAME_WIDTH[1], _num(b["area_frame_width"], "area_frame_width"))), 1)
     settings.update(values)
     apply_detection()
     if not save_settings():
@@ -1199,7 +1343,7 @@ def api_sim_preview():
 
 @app.post("/api/sim/start")
 def api_sim_start():
-    global sim, sim_result
+    global sim, sim_result, _storage_error
     b = json_body()
     try:
         cfg, geo, chk, geom = _sim_prepare(b)
@@ -1214,9 +1358,11 @@ def api_sim_start():
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
         sid = storage.sim_create(time.time(), cfg)
-        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
+        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
         sim_result = None
         test_hits.clear()
+        _storage_error = None
+        _mark_epoch()
     save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=sid, check=chk)
 
@@ -1230,8 +1376,9 @@ def api_sim_stop():
         if sim["shots"]:
             sim_close(False)
         else:
-            storage.sim_delete(sim["id"])
+            _stored(storage.sim_delete, sim["id"])
             sim = None
+            _mark_epoch()
     return jsonify(ok=True)
 
 
@@ -1327,7 +1474,7 @@ def _drill_zones(v, fw, fh):
 
 @app.post("/api/drill/start")
 def api_drill_start():
-    global dr, dr_result
+    global dr, dr_result, _storage_error
     b = json_body()
     fw, fh = cam.size
     zones = _drill_zones(b.get("zones", settings["drill_zones"]), fw, fh)
@@ -1371,6 +1518,8 @@ def api_drill_start():
         dr = {"id": did, "cfg": cfg, "engine": eng, "shots": []}
         dr_result = None
         test_hits.clear()
+        _storage_error = None
+        _mark_epoch()
     save_settings()                          # Zonen und Einstellungen merken; ein Speicherfehler (protokolliert) stoppt das Training nicht
     eng.start()
     log.info("Reaktionstraining gestartet: %s Runden, Startsignal nach %s–%s s, Audio %s", cfg["n"], cfg["dmin"], cfg["dmax"], bp.mode)
@@ -1482,7 +1631,7 @@ def api_game_preview():
 
 @app.post("/api/game/start")
 def api_game_start():
-    global gm, gm_result
+    global gm, gm_result, _storage_error
     try:
         cfg, geo, chk, geom = _gm_prepare(json_body())
     except ValueError as e:
@@ -1497,9 +1646,11 @@ def api_game_start():
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)
         gid = storage.game_create(time.time(), cfg)
-        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
+        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
         gm_result = None
         test_hits.clear()
+        _storage_error = None
+        _mark_epoch()
     save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=gid)
 
@@ -1513,8 +1664,9 @@ def api_game_stop():
         if gm["shots"]:
             gm_close(False)
         else:
-            storage.game_delete(gm["id"])
+            _stored(storage.game_delete, gm["id"])
             gm = None
+            _mark_epoch()
     return jsonify(ok=True)
 
 

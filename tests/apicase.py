@@ -18,6 +18,10 @@ def reset_app_state():
         app.sim_result = None
         app.gm = None
         app.gm_result = None
+        app.dr = None
+        app.dr_result = None
+        app._storage_error = None
+        app._epoch_t = 0.0
         app.hits.clear()
         app.test_hits.clear()
         app._seq = 0

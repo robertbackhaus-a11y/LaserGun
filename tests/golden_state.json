@@ -132,6 +132,11 @@
    ]
   },
   "settings": {
+   "area_frame_alpha": 47,
+   "area_frame_color": "#ffffff",
+   "area_frame_show": true,
+   "area_frame_style": "dash",
+   "area_frame_width": 1.2,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -171,6 +176,7 @@
   },
   "sim": null,
   "sim_result": null,
+  "storage": null,
   "test_hits": [],
   "uvc": true
  },
@@ -795,6 +801,11 @@
   },
   "session": null,
   "settings": {
+   "area_frame_alpha": 47,
+   "area_frame_color": "#ffffff",
+   "area_frame_show": true,
+   "area_frame_style": "dash",
+   "area_frame_width": 1.2,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -868,6 +879,7 @@
   },
   "sim": null,
   "sim_result": null,
+  "storage": null,
   "test_hits": [],
   "uvc": true
  },
@@ -1479,6 +1491,11 @@
   },
   "session": null,
   "settings": {
+   "area_frame_alpha": 47,
+   "area_frame_color": "#ffffff",
+   "area_frame_show": true,
+   "area_frame_style": "dash",
+   "area_frame_width": 1.2,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -1552,6 +1569,7 @@
   },
   "sim": null,
   "sim_result": null,
+  "storage": null,
   "test_hits": [],
   "uvc": true
  },
@@ -1608,6 +1626,11 @@
   },
   "session": null,
   "settings": {
+   "area_frame_alpha": 47,
+   "area_frame_color": "#ffffff",
+   "area_frame_show": true,
+   "area_frame_style": "dash",
+   "area_frame_width": 1.2,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -1647,6 +1670,7 @@
   },
   "sim": null,
   "sim_result": null,
+  "storage": null,
   "test_hits": [],
   "uvc": true
  },
@@ -1703,6 +1727,11 @@
   },
   "session": null,
   "settings": {
+   "area_frame_alpha": 47,
+   "area_frame_color": "#ffffff",
+   "area_frame_show": true,
+   "area_frame_style": "dash",
+   "area_frame_width": 1.2,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -2444,6 +2473,7 @@
     }
    }
   },
+  "storage": null,
   "test_hits": [],
   "uvc": true
  },
@@ -2500,6 +2530,11 @@
   },
   "session": null,
   "settings": {
+   "area_frame_alpha": 47,
+   "area_frame_color": "#ffffff",
+   "area_frame_show": true,
+   "area_frame_style": "dash",
+   "area_frame_width": 1.2,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -3219,6 +3254,7 @@
    }
   },
   "sim_result": null,
+  "storage": null,
   "test_hits": [],
   "uvc": true
  }

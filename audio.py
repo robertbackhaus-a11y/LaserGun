@@ -52,6 +52,7 @@ class Beeper:
         self._lock = threading.Lock()
         self._buf, self._pos, self._onset, self._started = None, 0, None, threading.Event()
         self._proc = None
+        self._gen = 0                       # zählt Abbrüche (stop()): ein beep(), das einen Abbruch erlebt, spielt nichts mehr
         self.wav = Path(folder) / "start_beep.wav"
         self.wav.parent.mkdir(parents=True, exist_ok=True)
         data = tone()
@@ -104,7 +105,8 @@ class Beeper:
 
     def beep(self):
         """Ton ausgeben. Rückgabe: ``time.monotonic()``-Zeitpunkt, zu dem der Ton hörbar beginnt – oder None, wenn kein Ton
-        ausgegeben werden konnte (kein Abspielprogramm, Fehler beim Start)."""
+        ausgegeben werden konnte (kein Abspielprogramm, Fehler beim Start) oder die Ausgabe durch stop() abgebrochen wurde."""
+        gen = self._gen
         if self.stream is not None:
             with self._lock:
                 self._started.clear()
@@ -113,6 +115,8 @@ class Beeper:
                 return self._onset
             with self._lock:
                 self._buf, self._pos = None, 0
+            if self._gen != gen:
+                return None                                  # abgebrochen, nicht „Callback reagiert nicht“: nichts mehr abspielen
             log.warning("Audio-Callback reagiert nicht – Rückfall auf Systemplayer")
         t0 = time.monotonic()
         try:
@@ -128,12 +132,17 @@ class Beeper:
         except Exception as e:  # noqa: BLE001
             log.error("Startsignal fehlgeschlagen: %s", e)
             return None
+        if self._gen != gen:                                 # Abbruch, während der Ton gestartet wurde
+            self.stop()
+            return None
         return t0 + (self.latency if self.mode == "Systemplayer" else SYSTEM_LATENCY.get(sys.platform, 0.08))
 
     def stop(self):
         """Laufende Wiedergabe sofort beenden (Abbruch des Trainings)."""
         with self._lock:
-            self._buf, self._pos = None, 0
+            self._gen += 1
+            self._buf, self._pos, self._onset = None, 0, None
+        self._started.set()                                  # ein wartendes beep() sofort wecken
         try:
             if sys.platform == "win32":
                 import winsound

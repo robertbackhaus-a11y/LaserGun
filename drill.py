@@ -29,6 +29,20 @@ ZONES = ("A", "C", "D")
 PEN_DEFAULT = {"A": 0.0, "C": 0.5, "D": 1.5, "miss": 2.5}
 DISTANCES = [3, 5]
 EDGE_EPS = 1e-9
+AREA_MARGIN = 0.25      # Rand um die Zonen (Anteil der Zonenbreite/-höhe), innerhalb dessen ein Treffer vor dem Signal ein Fehlstart ist
+AREA_MIN_MARGIN = 0.05  # …mindestens so viel (normierte Bildkoordinaten)
+
+
+def hit_area(zones):
+    """Zielbereich (x0, y0, x1, y1) in normierten Bildkoordinaten: das Rechteck um alle Zonen plus Rand. Treffer außerhalb – meist
+    Spiegelungen im Bild – sind vor dem Startsignal kein Fehlstart und zählen nicht. None, wenn es keine Zone gibt."""
+    pts = [p for z in zones if len(z["points"]) >= 3 for p in z["points"]]
+    if not pts:
+        return None
+    x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+    y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+    mx, my = max(AREA_MIN_MARGIN, AREA_MARGIN * (x1 - x0)), max(AREA_MIN_MARGIN, AREA_MARGIN * (y1 - y0))
+    return max(0.0, x0 - mx), max(0.0, y0 - my), min(1.0, x1 + mx), min(1.0, y1 + my)
 
 
 def _on_segment(x, y, x1, y1, x2, y2):
@@ -88,6 +102,7 @@ class Drill:
         self.rng = rng or random.uniform
         self.shots = []                          # nur vom Ablaufthread beschrieben
         self.error = None                        # Grund eines Abbruchs durch einen Fehler (z. B. kein Ton)
+        self.area = hit_area(cfg["zones"])       # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
         self._cv = threading.Condition()
         self._phase = "pause"                    # pause · wait · live · done
         self._round = 0                          # abgeschlossene Runden
@@ -124,15 +139,20 @@ class Drill:
         t = h.get("t")
         if t is None:
             t = self.clock()
+        inside = self._inside(h)
         with self._cv:
             if self._stopped:
                 return False
             if self._phase == "wait":
+                if not inside:
+                    return False                 # außerhalb des Zielbereichs (Spiegelung): kein Fehlstart, nur Testtreffer
                 self._queue.append((t, h))       # ob vor oder nach dem Signal, steht erst fest, wenn dessen Zeit bekannt ist
                 self._cv.notify_all()
                 return True
             if self._phase == "live":
                 if t < self._t_beep:
+                    if not inside:
+                        return False             # Bild vor dem Signal, außerhalb des Zielbereichs: wie oben
                     if self._early is None:
                         self._early = h
                 elif self._first is None:
@@ -140,6 +160,10 @@ class Drill:
                 self._cv.notify_all()
                 return True
             return False
+
+    def _inside(self, h):
+        a = self.area
+        return a is None or (a[0] <= h["x"] <= a[2] and a[1] <= h["y"] <= a[3])
 
     # --- Ablaufthread ------------------------------------------------------------------------------------------
     def _set(self, phase):
@@ -193,8 +217,11 @@ class Drill:
                 early_in_row = 0
                 t_beep = self.beeper.beep()                          # nicht unter der Sperre; Treffer landen währenddessen in der Warteschlange
                 if t_beep is None:
-                    self.error = "Das Startsignal konnte nicht ausgegeben werden (Audio). Training abgebrochen."
-                    log.error(self.error)
+                    with self._cv:
+                        aborted = self._stopped
+                    if not aborted:                                  # bei einem Abbruch durch den Anwender ist es kein Audiofehler
+                        self.error = "Das Startsignal konnte nicht ausgegeben werden (Audio). Training abgebrochen."
+                        log.error(self.error)
                     break
                 with self._cv:
                     if self._stopped:

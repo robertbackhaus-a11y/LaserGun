@@ -185,14 +185,26 @@ class Run(DrillCase):
     def test_false_start_through_the_camera_callback(self):
         self.start(n=1, **{})
         self.assertTrue(self.wait(lambda: app.dr and app.dr["engine"].phase in ("wait", "live")))
-        with mock.patch.object(app.cam, "hit_time", time.monotonic() - 1.0):
-            app.on_hit(0.5, 0.5, 100)                                   # Bild liegt lange vor dem Signal
+        app.on_hit(0.5, 0.5, 100)                                       # Schuss im Warten, Bild nach dem Start des Trainings
         self.assertTrue(self.wait(lambda: app.dr and any(s["early"] for s in app.dr["shots"])))
         self.shoot((0.5, 0.5), 0.1)
         self.assertTrue(self.wait(lambda: app.dr is None))
         res = self.state()["drill_result"]
         self.assertEqual(res["stats"]["early"], 1)
         self.assertEqual(res["stats"]["n"], 1)
+
+    def test_reflection_outside_the_target_area_stays_a_test_hit(self):
+        small = [A_ZONE]
+        with mock.patch.object(FastDrill, "LEAD", 0.3):
+            self.assertEqual(self.jpost("/api/drill/start", {"zones": small, "n": 1})[0], 200)
+            self.assertTrue(self.wait(lambda: app.dr and app.dr["engine"].phase in ("wait", "live")))
+            app.on_hit(0.99, 0.5, 100)                               # Spiegelung am Rand
+            self.assertEqual(len(app.test_hits), 1)                  # nur angezeigt
+            self.assertEqual(app.dr["shots"], [])
+            self.shoot((0.5, 0.5), 0.1)
+            self.assertTrue(self.wait(lambda: app.dr is None))
+        res = self.state()["drill_result"]
+        self.assertEqual((res["stats"]["early"], res["stats"]["n"], res["complete"]), (0, 1, True))
 
     def test_hit_time_comes_from_the_camera_and_is_cleared_afterwards(self):
         seen = []

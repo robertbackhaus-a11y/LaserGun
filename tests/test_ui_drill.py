@@ -175,8 +175,7 @@ class QtDrill(DrillCase):
         self.d.n.setValue(1)
         self.d.start()
         self.assertTrue(self.wait(lambda: app.dr and app.dr["engine"].phase in ("wait", "live")))
-        with mock.patch.object(app.cam, "hit_time", time.monotonic() - 2.0):
-            app.on_hit(0.5, 0.5, 100)
+        app.on_hit(0.5, 0.5, 100)                                               # Schuss im Warten, Bild nach dem Start des Trainings
         self.assertTrue(self.poll_until(lambda: self.d.k_early.text() == "1"))
         self.shoot((0.5, 0.5), 0.2)
         self.assertTrue(self.poll_until(lambda: self.w.mode == "drillresult"))
