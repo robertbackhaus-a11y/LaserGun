@@ -51,6 +51,8 @@ DEFAULTS = {
     "camera_index": 0,     # AVFoundation-Index (0 = oft FaceTime-Kamera, C-400 dann 1)
     "camera_name": "",     # gewähltes Gerät per Name – Index wird bei jedem Öffnen neu gesucht
     "camera_uid": "",
+    "camera_width": 1280,  # gewünschte Kameraauflösung (aus CAMERA_RESOLUTIONS); fehlt der Eintrag: 1280×720 wie bisher
+    "camera_height": 720,
     "threshold": 45,       # Empfindlichkeit: kleiner = empfindlicher
     "min_area": 3,         # min. Blobgröße in px
     "cooldown_ms": 250,    # Sperrzeit gegen Doppelzählung
@@ -173,7 +175,30 @@ def _save_failed():
     return jsonify(error="Einstellungen konnten nicht gespeichert werden (siehe Protokoll)."), 500
 
 
+# Wählbare Kameraauflösungen (Breite, Höhe). Gemessen mit einer USB-Kamera als MJPG: 640×480 und 1280×720 mit 30 fps,
+# 1920×1080 mit etwa 25–27 fps. Nicht unterstützte Größen ersetzt der Treiber durch einen anderen Modus; LaserGun übernimmt
+# dann den tatsächlich gelieferten und zeigt ihn an.
+CAMERA_RESOLUTIONS = ((640, 480), (1280, 720), (1920, 1080))
+DEFAULT_RESOLUTION = (1280, 720)
+
+
 settings = load_settings()
+
+
+def _sanitize_camera_settings():
+    """Unbrauchbare Auflösung in den Einstellungen (von Hand geändert, beschädigt) durch den Standard ersetzen."""
+    try:
+        res = (int(settings["camera_width"]), int(settings["camera_height"]))
+        valid = res in CAMERA_RESOLUTIONS and not isinstance(settings["camera_width"], bool)
+    except (KeyError, TypeError, ValueError):
+        valid = False
+    if not valid:
+        log.warning("Ungültige Kameraauflösung in den Einstellungen (%r × %r) – Standard %d×%d",
+                    settings.get("camera_width"), settings.get("camera_height"), *DEFAULT_RESOLUTION)
+        settings["camera_width"], settings["camera_height"] = DEFAULT_RESOLUTION
+
+
+_sanitize_camera_settings()
 storage.init()
 
 lock = threading.Lock()
@@ -353,7 +378,12 @@ def _resolve_cam():
     return idx, name
 
 
-cam = Camera(settings["camera_index"], on_hit=on_hit, on_open=_on_cam_open, resolver=_resolve_cam)
+def _new_camera():
+    return Camera(settings["camera_index"], width=settings["camera_width"], height=settings["camera_height"],
+                  on_hit=on_hit, on_open=_on_cam_open, resolver=_resolve_cam)
+
+
+cam = _new_camera()
 
 
 def apply_detection():
@@ -815,7 +845,7 @@ def pub(h):
 # --- Seiten ----------------------------------------------------------------
 @app.get("/")
 def index():
-    return render_template("index.html", sim_cfg=circles.config(), game_cfg=wild.config())
+    return render_template("index.html", sim_cfg=circles.config(), game_cfg=wild.config(), cam_res=CAMERA_RESOLUTIONS)
 
 
 @app.get("/history")
@@ -971,14 +1001,35 @@ def api_camera():
     idx = _int(b.get("index", settings["camera_index"]), "index", 0, 255)
     name = _text(b.get("name"), "name", 200) if "name" in b else None
     uid = _text(b.get("uid"), "uid", 200) if "name" in b else None
+    res = None
+    if "width" in b or "height" in b:
+        if not ("width" in b and "height" in b):
+            raise ApiError(400, "width und height müssen gemeinsam angegeben werden.")
+        res = (_int(b["width"], "width"), _int(b["height"], "height"))
+        if res not in CAMERA_RESOLUTIONS:
+            raise ApiError(400, "Auflösung nicht unterstützt (möglich: "
+                           + ", ".join(f"{w}×{h}" for w, h in CAMERA_RESOLUTIONS) + ").")
+    changed = res is not None and res != (settings["camera_width"], settings["camera_height"])
+    if changed:
+        with lock:
+            busy = bool(session or sim or gm)
+        if busy:
+            return jsonify(error="Die Auflösung lässt sich nicht während einer laufenden Session oder Serie ändern."), 409
     settings["camera_index"] = idx
     if name is not None:
         settings["camera_name"] = name
         settings["camera_uid"] = uid
+    if res is not None:
+        settings["camera_width"], settings["camera_height"] = res
     if not save_settings():
         return _save_failed()
-    log.info("Kamera gewählt: Index %s %s", idx, settings.get("camera_name") or "")
+    log.info("Kamera gewählt: Index %s %s, Auflösung %dx%d", idx, settings.get("camera_name") or "",
+             settings["camera_width"], settings["camera_height"])
+    if res is not None:
+        cam.set_resolution(*res)
     cam.switch(idx)
+    if changed:
+        return jsonify(ok=True, note="Auflösung geändert. Bei anderem Seitenverhältnis Ziele und Eckmarken neu markieren.")
     return jsonify(ok=True)
 
 

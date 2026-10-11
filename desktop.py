@@ -1475,6 +1475,7 @@ class Main(QMainWindow):
         super().__init__()
         self.web = web
         self.state, self.mode, self.last_hit, self.loaded = None, "setup", 0, False
+        self.cam_msg = ""                       # Meldung zur Auflösungswahl (Hinweis oder Fehler), bis ein Kamerahinweis sie ersetzt
         self.expo_ts, self.cams = 0, []
         self.sound = Sound(core.DATA / "sounds")
         self.setWindowTitle(f"LaserGun {core.VERSION}")
@@ -1578,6 +1579,13 @@ class Main(QMainWindow):
         self.cam_sel = QComboBox()
         self.cam_sel.activated.connect(lambda *_: self.cam_choose())
         L.addLayout(hrow(lab("Gerät"), self.cam_sel, stretch=[0, 1]))
+        self.cam_res = QComboBox()
+        for w_, h_ in core.CAMERA_RESOLUTIONS:
+            self.cam_res.addItem(f"{w_}×{h_}", f"{w_}x{h_}")
+        self.cam_res.activated.connect(lambda *_: self.cam_choose())
+        L.addLayout(hrow(lab("Auflösung"), self.cam_res, stretch=[0, 1]))
+        self.cam_note = lab()
+        L.addWidget(self.cam_note)
         self.auto = QCheckBox("Auto-Belichtung")
         L.addWidget(self.auto)
         self.exp, self.gain = QSlider(Qt.Horizontal), QSlider(Qt.Horizontal)
@@ -1704,10 +1712,16 @@ class Main(QMainWindow):
                 self.set_mode("gamerun")
         c = st["camera"]
         dev = f" ({c['device']})" if c.get("device") else ""
-        self.cam_info.setText(f"Kamera {c['index']}{dev} · {c['w']}×{c['h']} · {c['fps']} fps"
+        fmt = f" · {c['format']}" if c.get("format") else ""
+        self.cam_info.setText(f"Kamera {c['index']}{dev} · {c['w']}×{c['h']}{fmt} · {c['fps']} fps"
                               + (f" · {c['reconnects']}× neu verbunden" if c.get("reconnects") else "")
                               if c["ok"] else f"⚠ {c['error'] or 'Kamera startet …'}")
         self.cam_info.setStyleSheet("" if c["ok"] else f"color:{C['acc']}")
+        if c.get("note") or not self.cam_msg:
+            self.cam_note.setText(c.get("note", ""))
+            self.cam_note.setObjectName("hint")
+            self.cam_note.setStyleSheet("")
+            self.cam_msg = ""
         self.k_noise.setText(f"{c['noise']} / {c['last_peak'] if c['last_peak'] is not None else '–'}")
         if st.get("expo") and st["expo"]["ts"] > self.expo_ts:
             self.expo_ts = st["expo"]["ts"]
@@ -1776,6 +1790,7 @@ class Main(QMainWindow):
                 wd.setVisible(st["camctl"]["platform"] == "mac")
         ctl = st["camctl"]
         self.exp_msg.setText(ctl["hint"] if not ctl["ok"] else f"Steuerung: {ctl['name']}")
+        set_combo(self.cam_res, f"{s['camera_width']}x{s['camera_height']}")
         self.load_cams()
         self.sim.init(s)
         self.game.init(s, st.get("game_style"))
@@ -1802,10 +1817,21 @@ class Main(QMainWindow):
     def cam_body(self):
         idx = self.cam_sel.currentData()
         d = next((x for x in self.cams if x["index"] == idx), None)
-        return {"index": idx, "name": d["name"], "uid": d["uid"]} if d else {"index": idx, "name": "", "uid": ""}
+        res = {"width": int(self.cam_res.currentData().split("x")[0]), "height": int(self.cam_res.currentData().split("x")[1])}
+        return {"index": idx, "name": d["name"], "uid": d["uid"], **res} if d else {"index": idx, "name": "", "uid": "", **res}
 
     def cam_choose(self):
-        POST("/api/camera", self.cam_body())
+        r = POST("/api/camera", self.cam_body())
+        if r.get("error"):                              # z. B. während einer Session: Auswahl zurücksetzen und erklären
+            s = (self.state or {}).get("settings", core.settings)
+            set_combo(self.cam_res, f"{s['camera_width']}x{s['camera_height']}")
+            self.cam_msg = r["error"]
+            self.cam_note.setText("✕ " + r["error"])
+            self.cam_note.setStyleSheet(f"color:{C['acc']}")
+        else:
+            self.cam_msg = r.get("note", "")
+            self.cam_note.setText(self.cam_msg)
+            self.cam_note.setStyleSheet("")
 
     def cam_reconnect(self):
         cur = self.cam_sel.currentData()

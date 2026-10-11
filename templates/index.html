@@ -238,6 +238,11 @@
         <label class="hint">Index</label>
         <select id="camIdx" style="flex:4"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
       </div>
+      <div class="row">
+        <label class="hint">Auflösung</label>
+        <select id="camRes" style="flex:4">{% for w, h in cam_res %}<option value="{{ w }}x{{ h }}">{{ w }}×{{ h }}</option>{% endfor %}</select>
+      </div>
+      <div class="hint" id="camNote"></div>
       <label class="row hint"><input type="checkbox" id="autoExp" style="flex:0"> Auto-Belichtung</label>
       <label class="kv"><span>Belichtung (x0,1 ms)</span><b id="expVal"></b></label>
       <input type="range" id="exp" min="10" max="2000" step="10">
@@ -494,10 +499,21 @@ async function loadCams(sel) {
 }
 function camBody() {
   const d = camDevs.find(x => x.index === +$('camIdx').value);
-  return d ? { index: d.index, name: d.name, uid: d.uid } : { index: +$('camIdx').value, name: '', uid: '' };
+  const [w, h] = $('camRes').value.split('x').map(Number);
+  return d ? { index: d.index, name: d.name, uid: d.uid, width: w, height: h } : { index: +$('camIdx').value, name: '', uid: '', width: w, height: h };
 }
-$('camIdx').onchange = () => post('/api/camera', camBody());
-$('btnCamRe').onclick = async () => { await loadCams(+$('camIdx').value); post('/api/camera', camBody()); };
+async function camApply() {
+  const r = await post('/api/camera', camBody());
+  if (r.error) {                                    // z. B. während einer Session: Auswahl auf den aktuellen Stand zurücksetzen
+    const s = state && state.settings;
+    if (s) $('camRes').value = `${s.camera_width}x${s.camera_height}`;
+  }
+  $('camNote').textContent = r.error || r.note || '';
+  $('camNote').className = r.error ? 'err' : 'hint';
+}
+$('camIdx').onchange = camApply;
+$('camRes').onchange = camApply;
+$('btnCamRe').onclick = async () => { await loadCams(+$('camIdx').value); camApply(); };
 let expoTs = 0;
 $('btnExp').onclick = async () => {
   const r = await post('/api/exposure', { auto: $('autoExp').checked, exposure: +$('exp').value, gain: +$('gain').value, uvc_device: +$('uvcDev').value });
@@ -512,6 +528,7 @@ function loadSettings(s, ctl) {
   $('area').value = s.min_area; $('areaVal').textContent = s.min_area;
   $('cd').value = s.cooldown_ms; $('cdVal').textContent = s.cooldown_ms;
   $('camIdx').value = s.camera_index;
+  $('camRes').value = `${s.camera_width}x${s.camera_height}`;
   loadCams();
   $('autoExp').checked = s.auto_exposure;
   $('exp').value = s.exposure; $('exp').oninput();
@@ -579,8 +596,11 @@ async function poll() {
       $('expMsg').className = state.expo.ok === false ? 'err' : 'hint';
     }
     const c = state.camera;
-    $('camInfo').innerHTML = c.ok ? `Kamera ${c.index}${c.device ? ' (' + c.device + ')' : ''} · ${c.w}×${c.h} · ${c.fps} fps${c.reconnects ? ` · ${c.reconnects}× neu verbunden` : ''}`
+    $('camInfo').innerHTML = c.ok ? `Kamera ${c.index}${c.device ? ' (' + c.device + ')' : ''} · ${c.w}×${c.h}${c.format ? ' · ' + c.format : ''} · ${c.fps} fps${c.reconnects ? ` · ${c.reconnects}× neu verbunden` : ''}`
       : `<span class="err">${c.error || 'Kamera startet …'}</span>`;
+    if (c.note) { $('camNote').textContent = c.note; $('camNote').className = 'hint'; }
+    else if ($('camNote').dataset.live) $('camNote').textContent = '';
+    $('camNote').dataset.live = c.note ? '1' : '';
     const thr = +$('thr').value;
     $('noiseBar').style.width = Math.min(100, c.noise / 2) + '%';
     $('thrMark').style.left = Math.min(100, thr / 2) + '%';
