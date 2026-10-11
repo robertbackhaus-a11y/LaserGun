@@ -1,0 +1,401 @@
+# Copyright (C) 2026 Christian Holz
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""CAM-01 – Lebenszyklus der Kamera mit einer Mock-Kamera (keine Hardware nötig).
+
+Die Mock-Kamera ersetzt cv2.VideoCapture und kann gültige Frames, Lesefehler, Ausnahmen und blockierende Aufrufe
+simulieren. Zusätzlich wird geprüft, dass die Erkennung selbst unverändert ist (Position, Peak, Sperrzeit).
+"""
+import threading
+import time
+import unittest
+from unittest import mock
+
+import numpy as np
+
+import camera
+
+W, H = 128, 72
+
+
+def blank():
+    return np.zeros((H, W, 3), np.uint8)
+
+
+def dot_frame(x=64, y=36, half=1):
+    f = blank()
+    f[y - half:y + half + 1, x - half:x + half + 1] = (0, 0, 255)           # BGR: reines Rot, 3×3 Pixel
+    return f
+
+
+def wait_for(pred, timeout=3.0, step=0.005):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(step)
+    return pred()
+
+
+class World:
+    """Gemeinsamer Zustand aller Mock-Kameras eines Tests (Zählung, Konkurrenz, Skript)."""
+
+    def __init__(self, opens=True, reads=None, release_raises=False):
+        self.opens = opens                     # bool oder Funktion (Instanznummer) -> bool
+        self.reads = reads                     # Funktion (Instanz, Lesenummer) -> (ok, frame) oder wirft
+        self.release_raises = release_raises   # release() wirft nach dem Freigeben einen Fehler
+        self.instances = []
+        self.open_now = 0
+        self.max_open = 0
+        self.open_times = []
+        self.lock = threading.Lock()
+
+    def factory(self):
+        world = self
+
+        class FakeCap:
+            def __init__(self, index=0, backend=None):
+                with world.lock:
+                    self.n = len(world.instances)
+                    world.instances.append(self)
+                    world.open_times.append(time.monotonic())
+                    ok = world.opens(self.n) if callable(world.opens) else world.opens
+                    self.index, self.backend, self._open, self.released, self.reads_done = index, backend, ok, False, 0
+                    if ok:
+                        world.open_now += 1
+                        world.max_open = max(world.max_open, world.open_now)
+
+            def isOpened(self):
+                return self._open and not self.released
+
+            def set(self, *a):
+                return True
+
+            def release(self):
+                with world.lock:
+                    if self._open and not self.released:
+                        world.open_now -= 1
+                    self.released = True
+                if world.release_raises:
+                    raise OSError("Gerät weg")
+
+            def read(self):
+                time.sleep(0.002)
+                self.reads_done += 1
+                if world.reads is None:
+                    return True, blank()
+                return world.reads(self, self.reads_done)
+
+        return FakeCap
+
+
+class CameraCase(unittest.TestCase):
+    def make(self, world, **kw):
+        cam = camera.Camera(0, width=W, height=H, **kw)
+        cam.warmup_timeout = 1.0
+        cam.open_retry = (0.02, 0.05)
+        cam.crash_backoff = (0.05, 0.2)
+        cam.join_timeout = 1.0
+        patcher = mock.patch.object(camera.cv2, "VideoCapture", world.factory())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(cam.stop)
+        return cam
+
+
+class Lifecycle(CameraCase):
+    def test_normal_operation_delivers_frames_and_releases_on_stop(self):
+        world = World()
+        cam = self.make(world)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok and cam.get_frame() is not None))
+        self.assertIsNotNone(cam.get_jpeg())
+        self.assertEqual(cam.size, (W, H))
+        self.assertTrue(cam.stop())
+        self.assertTrue(world.instances[0].released)
+        self.assertEqual(world.open_now, 0)
+        self.assertEqual(set(cam.status()), {"ok", "error", "fps", "noise", "last_peak", "w", "h", "index", "reconnects", "device"})
+
+    def test_second_start_while_running_is_ignored(self):
+        world = World()
+        cam = self.make(world)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok))
+        thread = cam._thread
+        with self.assertLogs("lasergun.cam", "WARNING"):
+            cam.start()
+        self.assertIs(cam._thread, thread)
+        time.sleep(0.05)
+        self.assertEqual(len(world.instances), 1)
+
+    def test_switch_reopens_with_new_index_and_clears_frame(self):
+        world = World()
+        cam = self.make(world)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok))
+        cam.switch(3)
+        self.assertEqual(cam.index, 3)
+        self.assertTrue(wait_for(lambda: cam.ok and len(world.instances) >= 2))
+        self.assertTrue(world.instances[0].released)
+        self.assertEqual(world.instances[1].index, 3)
+        self.assertEqual(world.max_open, 1)
+
+    def test_resolver_error_is_logged_and_does_not_stop_the_camera(self):
+        world = World()
+        cam = self.make(world, resolver=mock.Mock(side_effect=RuntimeError("kaputt")))
+        with self.assertLogs("lasergun.cam", "WARNING") as logs:
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.ok))
+        self.assertTrue(any("Geräteauflösung fehlgeschlagen" in m for m in logs.output))
+
+
+class FailureHandling(CameraCase):
+    def test_exception_in_read_releases_logs_and_reconnects(self):
+        def reads(inst, n):
+            if inst.n == 0 and n > 6:
+                raise RuntimeError("Treiberfehler")
+            return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world)
+        with self.assertLogs("lasergun.cam", "ERROR") as logs:
+            cam.start()
+            self.assertTrue(wait_for(lambda: len(world.instances) >= 2 and cam.ok))
+        self.assertTrue(world.instances[0].released)
+        self.assertEqual(cam.crashes, 1)
+        text = "\n".join(logs.output)
+        self.assertIn("unerwarteter Fehler", text)
+        self.assertIn("RuntimeError", text)
+        self.assertIn("Traceback", text)                         # Stacktrace wurde protokolliert
+        self.assertEqual(world.max_open, 1)
+
+    def test_status_shows_error_while_waiting_to_reconnect(self):
+        def reads(inst, n):
+            if n > 4:
+                raise ValueError("kaputtes Bild")
+            return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world)
+        cam.crash_backoff = (0.5, 0.5)
+        with self.assertLogs("lasergun.cam", "ERROR"):
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.crashes >= 1 and not cam.ok))
+        self.assertIn("Kamerafehler (ValueError: kaputtes Bild)", cam.error)
+        self.assertTrue(world.instances[0].released)
+
+    def test_repeated_crashes_back_off_instead_of_spinning(self):
+        def reads(inst, n):
+            if n > 3:
+                raise RuntimeError("sofort kaputt")
+            return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world)
+        cam.crash_backoff = (0.05, 0.2)
+        with self.assertLogs("lasergun.cam", "ERROR"):
+            cam.start()
+            time.sleep(1.2)
+            cam.stop()
+        n = len(world.instances)
+        self.assertGreaterEqual(n, 4)
+        self.assertLessEqual(n, 12)                              # 1,2 s mit 0,05/0,1/0,2/0,2 … ≈ 7 Versuche, nicht Hunderte
+        gaps = [b - a for a, b in zip(world.open_times, world.open_times[1:])]
+        self.assertGreater(gaps[2], gaps[0])                      # Pause wächst
+        self.assertEqual(world.open_now, 0)
+        self.assertEqual(sum(1 for i in world.instances if not i.released), 0)
+
+    def test_open_failure_retries_with_pause(self):
+        world = World(opens=lambda n: n >= 6)                     # die ersten Versuche (je 2 Instanzen) scheitern
+        cam = self.make(world)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok, timeout=3))
+        self.assertTrue(all(i.released for i in world.instances[:-1]))
+
+    def test_never_opened_camera_reports_hint_and_keeps_trying(self):
+        world = World(opens=False)
+        cam = self.make(world)
+        cam.start()
+        self.assertTrue(wait_for(lambda: len(world.instances) >= 6))
+        self.assertFalse(cam.ok)
+        self.assertIn("startet nicht", cam.error)
+        self.assertIn("Neuer Versuch läuft automatisch", cam.error)
+
+    def test_stall_triggers_reconnect(self):
+        def reads(inst, n):
+            if inst.n == 0 and n > 8:
+                return False, None
+            return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world)
+        cam.stall_s = 0.1
+        with self.assertLogs("lasergun.cam", "WARNING"):
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.reconnects >= 1 and len(world.instances) >= 2 and cam.ok, timeout=4))
+        self.assertTrue(world.instances[0].released)
+
+    def test_on_open_error_is_logged_not_swallowed(self):
+        world = World()
+        cam = self.make(world, on_open=mock.Mock(side_effect=RuntimeError("Belichtung kaputt")))
+        with self.assertLogs("lasergun.cam", "ERROR") as logs:
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.ok))
+            time.sleep(0.05)
+        self.assertIn("on_open-Fehler", "\n".join(logs.output))
+        self.assertTrue(cam.ok)
+
+    def test_release_error_is_logged_and_does_not_break_the_thread(self):
+        def reads(inst, n):
+            if inst.n == 0 and n > 5:
+                raise RuntimeError("Treiberfehler")
+            return True, blank()
+        world = World(reads=reads, release_raises=True)
+        cam = self.make(world)
+        with self.assertLogs("lasergun.cam", "ERROR") as logs:
+            cam.start()
+            self.assertTrue(wait_for(lambda: len(world.instances) >= 2 and cam.ok, timeout=3))
+        self.assertIn("Freigabe der Kamera fehlgeschlagen", "\n".join(logs.output))
+
+
+class StopTimeout(CameraCase):
+    def test_hanging_read_never_leads_to_two_open_handles(self):
+        gate = threading.Event()
+
+        def reads(inst, n):
+            if inst.n == 0 and n > 5:
+                gate.wait(5)                                     # read() hängt
+            return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world)
+        cam.join_timeout = 0.1
+        self.addCleanup(gate.set)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok and world.instances[0].reads_done > 5))
+        with self.assertLogs("lasergun.cam", "WARNING"):
+            self.assertFalse(cam.stop())                          # Thread reagiert nicht
+            cam.switch(1)                                        # darf kein zweites Mal öffnen, solange der alte hängt
+            time.sleep(0.4)
+        self.assertEqual(len(world.instances), 1)
+        self.assertIn("freigegeben", cam.error)
+        self.assertFalse(cam.ok)
+        gate.set()                                               # alter Thread kommt frei → neuer öffnet erst jetzt
+        self.assertTrue(wait_for(lambda: cam.ok and len(world.instances) == 2, timeout=3))
+        self.assertTrue(world.instances[0].released)
+        self.assertEqual(world.instances[1].index, 1)
+        self.assertEqual(world.max_open, 1)
+
+    def test_stop_of_waiting_thread_ends_it(self):
+        gate = threading.Event()
+
+        def reads(inst, n):
+            if n > 5:
+                gate.wait(5)
+            return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world)
+        cam.join_timeout = 0.05
+        self.addCleanup(gate.set)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok and world.instances[0].reads_done > 5))
+        cam.stop()
+        cam.start()                                              # wartet auf den hängenden Vorgänger
+        waiting = cam._thread
+        time.sleep(0.1)
+        cam.stop()                                               # …und lässt sich währenddessen wieder stoppen
+        waiting.join(1.0)
+        self.assertFalse(waiting.is_alive())
+        self.assertEqual(len(world.instances), 1)
+
+
+class DetectionUnchanged(CameraCase):
+    """Die Rot-Differenz-Erkennung, der Schwerpunkt und die Sperrzeit müssen unverändert bleiben."""
+
+    def run_frames(self, frames, cooldown=0.25, **kw):
+        seq = iter(frames)
+        hits = []
+
+        def reads(inst, n):
+            try:
+                return True, next(seq)
+            except StopIteration:
+                return True, blank()
+        world = World(reads=reads)
+        cam = self.make(world, on_hit=lambda x, y, p: hits.append((x, y, p)), **kw)
+        cam.cooldown = cooldown
+        cam.start()
+        wait_for(lambda: world.instances and world.instances[0].reads_done > len(frames) + 10, timeout=5)
+        cam.stop()
+        return cam, hits
+
+    def test_single_dot_is_reported_at_pixel_index_over_width(self):
+        # Warm-up verbraucht 3 Frames; danach Hintergrund, Punkt, Hintergrund
+        frames = [blank()] * 8 + [dot_frame(64, 36)] + [blank()] * 5
+        cam, hits = self.run_frames(frames)
+        self.assertEqual(len(hits), 1)
+        x, y, peak = hits[0]
+        self.assertEqual((x, y), (64 / W, 36 / H))              # 2.0.1: Pixelindex / Breite (kein +0,5-Pixel-Versatz)
+        self.assertEqual(peak, 255)
+        self.assertEqual(cam.last_peak, 255)
+
+    def test_position_follows_the_dot(self):
+        frames = [blank()] * 8 + [dot_frame(20, 10)] + [blank()] * 5
+        _, hits = self.run_frames(frames)
+        self.assertEqual(hits[0][:2], (20 / W, 10 / H))
+
+    def test_second_dot_inside_cooldown_is_suppressed(self):
+        frames = [blank()] * 8 + [dot_frame(30, 30)] + [blank()] * 3 + [dot_frame(90, 40)] + [blank()] * 5
+        _, hits = self.run_frames(frames, cooldown=0.25)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][:2], (30 / W, 30 / H))
+
+    def test_second_dot_after_cooldown_is_reported(self):
+        frames = [blank()] * 8 + [dot_frame(30, 30)] + [blank()] * 3 + [dot_frame(90, 40)] + [blank()] * 5
+        _, hits = self.run_frames(frames, cooldown=0.0)
+        self.assertEqual([h[:2] for h in hits], [(30 / W, 30 / H), (90 / W, 40 / H)])
+
+    def test_dot_below_threshold_is_ignored(self):
+        f = blank()
+        f[35:38, 63:66] = (0, 0, 30)                              # zu schwach (Peak 30 < 45)
+        _, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5)
+        self.assertEqual(hits, [])
+
+    def test_single_hot_pixel_is_ignored_by_min_area(self):
+        f = blank()
+        f[36, 64] = (0, 0, 255)
+        _, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5)
+        self.assertEqual(hits, [])
+
+    def test_persistent_dot_is_reported_once(self):
+        frames = [blank()] * 8 + [dot_frame()] * 6 + [blank()] * 3
+        _, hits = self.run_frames(frames, cooldown=0.0)
+        self.assertEqual(len(hits), 1)
+
+    def test_larger_blob_wins_over_smaller_brighter_one(self):
+        # 2.0.1-Verhalten (Phase 3): der flächengrößte Blob wird gemeldet, nicht der hellste
+        f = blank()
+        f[10:20, 10:20] = (0, 0, 120)                             # groß, mäßig hell
+        f[50:53, 100:103] = (0, 0, 255)                           # klein, hell
+        _, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5)
+        x, y, _ = hits[0]
+        self.assertAlmostEqual(x, 14.5 / W, places=2)
+        self.assertAlmostEqual(y, 14.5 / H, places=2)
+
+    def test_callback_error_is_logged_and_capture_continues(self):
+        frames = [blank()] * 8 + [dot_frame()] + [blank()] * 5
+        calls = []
+
+        def boom(x, y, p):
+            calls.append(1)
+            raise RuntimeError("Speichern fehlgeschlagen")
+        seq = iter(frames)
+        world = World(reads=lambda inst, n: (True, next(seq, blank())))
+        cam = self.make(world, on_hit=boom)
+        with self.assertLogs("lasergun.cam", "ERROR") as logs:
+            cam.start()
+            wait_for(lambda: calls and world.instances[0].reads_done > len(frames) + 5)
+            time.sleep(0.05)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("on_hit-Fehler", "\n".join(logs.output))
+        self.assertTrue(cam.ok)                                  # kein Absturz des Threads
+        self.assertEqual(cam.crashes, 0)
+        self.assertEqual(len(world.instances), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -43,17 +43,36 @@ class Camera:
         self._stop = threading.Event()
         self._thread = None
         self._props = {}        # ausstehende OpenCV-Properties (im Kamera-Thread gesetzt)
+        # Zeitverhalten (Instanzattribute, damit Tests es verkürzen können)
+        self.join_timeout = 3.0         # Wartezeit auf den Kamera-Thread beim Stoppen
+        self.warmup_timeout = 6.0       # so lange auf die ersten Bilder warten
+        self.open_retry = (0.5, 5.0)    # Wartezeit nach misslungenem Öffnen: 0,5 s · Versuch, höchstens 5 s
+        self.crash_backoff = (1.0, 30.0)  # nach unerwartetem Fehler: 1 s, verdoppelt sich je Fehlversuch, höchstens 30 s
+        self.stable_s = 10.0            # so lange muss ein Durchlauf fehlerfrei laufen, damit die Wartezeit zurückgesetzt wird
+        self.crashes = 0                # Anzahl unerwarteter Fehler im Kamera-Thread (Diagnose)
 
     # --- Steuerung -------------------------------------------------------
     def start(self):
+        prev = self._thread
+        if prev is not None and prev.is_alive() and not self._stop.is_set():
+            log.warning("Kamera-Thread läuft bereits – Start ignoriert")
+            return
         self._stop = threading.Event()          # eigenes Stop-Signal je Thread (alter Thread bleibt gestoppt)
-        self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+        # Ein nicht beendeter Vorgänger (z. B. hängender read/open) wird abgewartet, bevor das Gerät erneut geöffnet wird.
+        self._thread = threading.Thread(target=self._run, args=(self._stop, prev), daemon=True, name="lasergun-camera")
         self._thread.start()
 
     def stop(self):
+        """Kamera-Thread stoppen. True = beendet, False = reagiert nicht (Gerät ist evtl. noch belegt)."""
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=3)
+        t = self._thread
+        if t is None or t is threading.current_thread():
+            return True
+        t.join(timeout=self.join_timeout)
+        if t.is_alive():
+            log.warning("Kamera-Thread beendet sich nicht innerhalb von %.1fs – Gerät evtl. noch belegt", self.join_timeout)
+            return False
+        return True
 
     def switch(self, index):
         self.stop()
@@ -95,57 +114,108 @@ class Camera:
             backend = cv2.CAP_V4L2
         t0 = time.time()
         cap = cv2.VideoCapture(self.index, backend)
-        if not cap.isOpened():
-            cap.release()
-            cap = cv2.VideoCapture(self.index)
-        log.info("Öffne Kamera %s (%s): %s in %.2fs", self.index, self.device or "?",
-                 "ok" if cap.isOpened() else "FEHLER", time.time() - t0)
-        if not cap.isOpened():
+        try:
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(self.index)
+            log.info("Öffne Kamera %s (%s): %s in %.2fs", self.index, self.device or "?",
+                     "ok" if cap.isOpened() else "FEHLER", time.time() - t0)
+            if not cap.isOpened():
+                return cap
+            w, h, fps = self.req
+            if sys.platform != "darwin":
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FPS, fps)
+            # macOS: kein FPS setzen – AVFoundation sperrt dafür das Gerät und kollidiert mit langer Belichtung
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
             return cap
-        w, h, fps = self.req
-        if sys.platform != "darwin":
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FPS, fps)
-        # macOS: kein FPS setzen – AVFoundation sperrt dafür das Gerät und kollidiert mit langer Belichtung
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
-        return cap
+        except Exception:
+            self._release(cap)                  # Gerät nicht belegt lassen, wenn die Konfiguration scheitert
+            raise
+
+    @staticmethod
+    def _release(cap):
+        """Kamera freigeben; Fehler dabei werden protokolliert und nie weitergereicht."""
+        if cap is None:
+            return
+        try:
+            cap.release()
+        except Exception:  # noqa: BLE001
+            log.exception("Freigabe der Kamera fehlgeschlagen")
 
     def _fail_hint(self):
         return {"darwin": "Kamerazugriff für Terminal erlaubt? Andere App (FaceTime, Teams, Photo Booth) nutzt die Kamera?",
                 "win32": "Windows: Einstellungen › Datenschutz › Kamera › Desktop-Apps erlauben."}.get(
             sys.platform, "Linux: Benutzer in Gruppe 'video'? (neu anmelden)")
 
-    def _run(self, stop):
-        """Öffnen mit Wiederholung + Watchdog: bleibt der Stream hängen, wird neu verbunden."""
+    def _await_previous(self, prev, stop):
+        """Wartet, bis ein nicht beendeter Vorgänger-Thread das Gerät freigegeben hat. False = inzwischen gestoppt."""
+        if not prev.is_alive():
+            return True
+        log.warning("Warte auf Freigabe der Kamera durch den vorherigen Kamera-Thread")
+        self.ok, self.error = False, "Kamera wird freigegeben …"
+        while prev.is_alive():
+            if stop.is_set():
+                return False
+            prev.join(0.2)
+        return True
+
+    def _run(self, stop, prev=None):
+        """Öffnen mit Wiederholung + Watchdog: bleibt der Stream hängen, wird neu verbunden.
+
+        Unerwartete Fehler (Ausnahmen in Öffnen, Aufwärmen oder Bildschleife) werden protokolliert, die Kamera wird
+        freigegeben und nach einer wachsenden Pause (crash_backoff) erneut geöffnet – nie ohne Pause in Dauerschleife."""
+        if prev is not None and not self._await_previous(prev, stop):
+            return
         tries = 0
+        failures = 0
         while not stop.is_set():
             tries += 1
-            cap = self._open()
-            if not cap.isOpened() or not self._warmup(cap, stop):
-                cap.release()
-                if stop.is_set():
-                    break
-                self.ok = False
-                self.error = (f"Kamera {self.index} startet nicht (Versuch {tries}) – {self._fail_hint()} "
-                              "Neuer Versuch läuft automatisch …")
-                stop.wait(min(5.0, 0.5 * tries))
-                continue
-            self.ok, self.error = True, ""
-            if tries > 1 or self.reconnects:
-                print(f"Kamera {self.index} verbunden (Versuch {tries}, Neuverbindungen {self.reconnects})")
-            tries = 0
-            if self.on_open:
-                try:
-                    self.on_open()
-                except Exception as e:  # noqa: BLE001
-                    print("on_open Fehler:", e)
-            stalled = self._loop(cap, stop)
-            cap.release()
+            cap = None
+            started = time.monotonic()
+            stalled = crashed = False
+            try:
+                cap = self._open()
+                if not cap.isOpened() or not self._warmup(cap, stop, self.warmup_timeout):
+                    self._release(cap)
+                    cap = None
+                    if stop.is_set():
+                        break
+                    self.ok = False
+                    self.error = (f"Kamera {self.index} startet nicht (Versuch {tries}) – {self._fail_hint()} "
+                                  "Neuer Versuch läuft automatisch …")
+                    stop.wait(min(self.open_retry[1], self.open_retry[0] * tries))
+                    continue
+                self.ok, self.error = True, ""
+                if tries > 1 or self.reconnects:
+                    msg = f"Kamera {self.index} verbunden (Versuch {tries}, Neuverbindungen {self.reconnects})"
+                    print(msg)
+                    log.info(msg)
+                tries = 0
+                if self.on_open:
+                    try:
+                        self.on_open()
+                    except Exception:  # noqa: BLE001
+                        log.exception("on_open-Fehler")
+                started = time.monotonic()
+                stalled = self._loop(cap, stop)
+            except Exception as e:  # noqa: BLE001
+                crashed = True
+                self.crashes += 1
+                log.error("Kamera-Thread: unerwarteter Fehler (%s: %s)", type(e).__name__, e, exc_info=True)
+                self.error = f"Kamerafehler ({type(e).__name__}: {e}) – neuer Versuch läuft automatisch …"
+            finally:
+                self._release(cap)                      # Gerät freigeben, auch bei Fehlern
             if stop.is_set():
                 break
             self.ok = False
-            if stalled and not stop.is_set():
+            if crashed:
+                failures = 1 if time.monotonic() - started >= self.stable_s else failures + 1
+                wait = min(self.crash_backoff[1], self.crash_backoff[0] * 2 ** (failures - 1))
+                log.warning("Kamera wird in %.1fs neu geöffnet (Fehler %d in Folge)", wait, failures)
+                stop.wait(wait)
+            elif stalled:
                 log.warning("Kamerabild hängt seit %.0fs – neu verbinden", self.stall_s)
                 self.reconnects += 1
                 self.error = "Kamerabild hängt – verbinde neu …"
@@ -231,6 +301,6 @@ class Camera:
         if self.on_hit:
             try:
                 self.on_hit(float(cx) / w, float(cy) / h, peak)
-            except Exception as e:  # noqa: BLE001
-                print("on_hit Fehler:", e)
+            except Exception:  # noqa: BLE001
+                log.exception("on_hit-Fehler (Treffer bei %.4f|%.4f nicht verarbeitet)", float(cx) / w, float(cy) / h)
         return True
