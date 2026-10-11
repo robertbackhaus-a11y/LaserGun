@@ -227,7 +227,7 @@ def record_cli(args):
     rec.meta.update(meta)
     n = rec.close()
     cam.stop()
-    print(f"{n} Bilder, {rec.dropped} ausgelassen → {args.out}")
+    print(f"{n} Bilder, {rec.dropped} ausgelassen -> {args.out}")
     return 0
 
 
