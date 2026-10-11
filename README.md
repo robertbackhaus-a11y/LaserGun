@@ -131,6 +131,18 @@ Backup = `data/` kopieren.
 | Pakete kaputt | Installer erneut ausführen (legt `.venv` bei Bedarf neu an) |
 | Zugriff vom iPad/Handy | Panel Netzwerk → freigeben → neu starten (siehe oben) |
 
+## Reaktion (Zufalls-Startsignal)
+
+Programm **Reaktion (Zufalls-Startsignal)** in der Desktop-Oberfläche (nicht in der Browser-Ansicht) – für eine aufgehängte Scheibe, zum Beispiel eine VTAC-Skelettscheibe A1 (594 × 841 mm) auf 3 oder 5 m.
+1. Scheibe aufhängen, Distanz wählen.
+2. Zonen aufziehen: Klasse **A / C / D** wählen, Eckpunkte im Kamerabild anklicken, „Zone abschließen“ (Enter). Mehrere A-Zonen sind möglich (Kopf, Brust, Becken). Vorrang A vor C vor D; ein Treffer genau auf der Zonenkante zählt als getroffen. „Letzte“ lädt die zuletzt benutzten Zonen.
+3. Mit „Ton testen“ die Audioausgabe prüfen, dann **Serie starten** (Leertaste). Je Runde: Pause, zufällige Wartezeit (Standard 2–5 s), Startsignal, Zeit bis zum Lasertreffer.
+4. Wertung je Schuss: Reaktionszeit + Strafzeit der Zone (A +0, C +0,5, D +1,5, Fehl und Zeitlimit +2,5 s – einstellbar). Ein Treffer vor dem Signal ist ein **Fehlstart**; die Runde wird wiederholt. Esc bricht ab. Ergebnisse stehen im Verlauf unter „Reaktion“.
+
+**Messgenauigkeit:** Die Zeit ist eine anwendungsseitige Messung, keine kalibrierte. Gemessen wird vom Beginn des Startsignals bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat; beide Zeiten stammen von derselben monotonen Uhr. Nicht enthalten sind die Verzögerung von Kamera und Treiber (Puffer, Belichtung) und die des Lautsprechers (bei Bluetooth deutlich). Abgezogen wird die halbe Belichtungszeit (Sollwert) und ein einstellbarer Zeitausgleich. Die Auflösung ist durch den Bildabstand begrenzt (bei 30 fps ca. 33 ms). Mit `sounddevice` (PortAudio) wird der Ton-Zeitpunkt aus der Ausgabezeit des Audiogeräts abgeleitet, die Unsicherheit ist mit ca. ± 10 ms geschätzt; ohne `sounddevice` startet ein Systemplayer mit geschätzter Latenz (ca. ± 80 ms). Beide Werte sind Schätzungen und nicht gemessen. Für Vergleiche zwischen Serien am selben Aufbau ist die Messung brauchbar, für absolute Zeiten nicht ohne eigene Kalibrierung.
+
+Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
+
 ## Fangschuss (Wild)
 
 Programm **Fangschuss (Wild)**. Wildart (Schwarzwild / Rehwild / Rotwild) und Übung einzeln wählen:
