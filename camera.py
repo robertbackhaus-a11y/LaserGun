@@ -73,11 +73,13 @@ class Detector:
         self._red = None
         self._val = None
         self._mean = None
+        self.rejected = None            # (Grund, Fläche, Breite, Höhe) des zuletzt verworfenen Kandidaten im letzten Bild
 
     def step(self, frame, threshold, min_area, armed=True):
         """Ein Bild auswerten. Rückgabe (peak, hit): peak = größter Rot-Anstieg (None beim ersten Bild), hit = (x, y, peak)
         in Pixeln oder None. `armed` False (Sperrzeit läuft): es wird nichts gemeldet, der Zustand aber fortgeschrieben."""
         h, w = frame.shape[:2]
+        self.rejected = None
         b, g, r = cv2.split(frame)
         red = cv2.GaussianBlur(cv2.subtract(r, cv2.max(g, b)), (3, 3), 0)
         robust = self.mode == "robust"
@@ -93,6 +95,8 @@ class Detector:
         if not armed:
             return peak, None
         if robust and prev_mean is not None and abs(self._mean - prev_mean) >= LIGHT_JUMP:
+            if peak >= threshold:
+                self.rejected = (f"Lichtwechsel (Mittelwert {self._mean - prev_mean:+.1f})", 0, 0, 0)
             return peak, None                           # Licht an/aus, Autobelichtung, großer Gegenstand: kein Treffer in diesem Bild
         hit = None
         if peak >= threshold:
@@ -114,6 +118,16 @@ class Detector:
             ys, xs = np.mgrid[0:bh, 0:bw]
             return x + (roi * xs).sum() / m, y + (roi * ys).sum() / m
         return cents[i]
+
+    @staticmethod
+    def _filled(sel, area):
+        """Fläche des Blobs einschließlich innerer Löcher."""
+        cnts, _ = cv2.findContours(sel.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cnts:
+            return area
+        filled = np.zeros(sel.shape, np.uint8)
+        cv2.drawContours(filled, cnts, -1, 1, thickness=-1)
+        return max(area, int(filled.sum()))
 
     def _classic(self, diff, threshold, min_area):
         _, mask = cv2.threshold(diff, threshold - 1, 255, cv2.THRESH_BINARY)
@@ -138,16 +152,22 @@ class Detector:
             if area < min_area:
                 break                                   # absteigend sortiert: alle weiteren sind kleiner
             x, y, bw, bh = (int(v) for v in stats[i, :4])
-            if area > max_area or area < MIN_FILL * bw * bh or max(bw, bh) > MAX_ASPECT * min(bw, bh):
-                continue                                # zu groß, zu zerfranst oder zu länglich: kein Laserpunkt
+            sel = labels[y:y + bh, x:x + bw] == i
+            full = self._filled(sel, area)              # Löcher zählen mit: ein gesättigter Kern lässt nur einen Ring übrig
+            reason = ("zu groß" if full > max_area else "zu zerfranst" if full < MIN_FILL * bw * bh
+                      else "zu länglich" if max(bw, bh) > MAX_ASPECT * min(bw, bh) else None)
+            if reason:
+                self.rejected = (reason, area, bw, bh)
+                continue                                # kein Laserpunkt
             pad = max(3, bw, bh)
             y0, y1, x0, x1 = max(0, y - pad), min(h, y + bh + pad), max(0, x - pad), min(w, x + bw + pad)
             outer = (y1 - y0) * (x1 - x0) - bw * bh
             ring = int(around[y0:y1, x0:x1].sum(dtype=np.int64)) - int(around[y:y + bh, x:x + bw].sum(dtype=np.int64))
             if outer > 0 and ring / outer >= ISOLATION * threshold:
+                self.rejected = ("Umgebung ändert sich auch", area, bw, bh)
                 continue                                # Blob sitzt in/an einer ausgedehnten Bildänderung
-            sel = labels[y:y + bh, x:x + bw] == i
             if sat is not None and int(sat[y:y + bh, x:x + bw][sel].max()) < SATURATED:
+                self.rejected = ("nicht gesättigt", area, bw, bh)
                 continue                                # Helligkeitspfad: nur gesättigte Punkte
             cx, cy = self._centroid(score, labels, stats, cents, i)
             return float(cx), float(cy), int(score[y:y + bh, x:x + bw][sel].max())
@@ -483,6 +503,7 @@ class Camera:
     def _loop(self, cap, stop):
         """Bildschleife. Rückgabe True = Stream hängt (Neuverbindung nötig), False = gestoppt."""
         last_hit = 0.0
+        self._reject_log = 0.0
         last_ok = time.time()
         self._meter.reset()
         self.detector.reset()
@@ -509,6 +530,14 @@ class Camera:
                 last_hit = now
                 self._report(found, w, h)
             elif peak is not None:
+                if now - self._reject_log >= 2.0 and (self.detector.rejected or peak * 2 >= self.threshold):
+                    self._reject_log = now
+                    if self.detector.rejected:
+                        why, area, bw, bh = self.detector.rejected
+                        log.info("Kandidat verworfen: %s (Fläche %d, %d×%d, Peak %d, Bild %dx%d)", why, area, bw, bh, peak, w, h)
+                    else:
+                        log.info("Rotanstieg unter der Schwelle (Peak %d, Schwelle %d) oder zu klein (Mindestgröße %d)",
+                                 peak, self.threshold, self.min_area)
                 self._peaks.append(peak)
                 self.noise = int(np.percentile(self._peaks, 95))
 

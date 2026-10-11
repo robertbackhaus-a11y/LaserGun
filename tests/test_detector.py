@@ -221,6 +221,15 @@ class EachSceneBothModes(unittest.TestCase):
                 frames, truth = sc.dot(color)
                 self.check_hits(run("robust", frames), truth, size, f"{size} {name} {color}")
 
+    def test_ring_shaped_dot_with_a_saturated_core_is_accepted(self):
+        # Gesättigter Kern: in der Rot-Differenz bleibt nur ein Ring (mit Loch) übrig – er zählt als kompakter Punkt
+        for size, name, sc in self.each():
+            for outer, inner in ((8, 6), (12, 9)):
+                img = canvas(size, sc.bg)
+                disc(img, *sc.at, outer, (170, 170, 255))
+                disc(img, *sc.at, inner, WHITE)
+                self.check_hits(run("robust", sc.frames([img])), sc.at, size, f"{size} {name} {(outer, inner)}")
+
     # --- Grenzen -------------------------------------------------------------------------------------------------------
     def test_known_limit_small_white_reflection_is_reported(self):
         # Eine kleine, gesättigte Spiegelung ist von einem weißen Laserpunkt nicht zu unterscheiden (dokumentierte Grenze)
@@ -236,6 +245,27 @@ class EachSceneBothModes(unittest.TestCase):
 
 
 class Behaviour(unittest.TestCase):
+    def test_rejection_reasons_are_reported(self):
+        sc = Scenes((1280, 720), (20, 20, 20))
+        det = camera.Detector()
+        det.step(sc.frames()[0], 45, 3)
+        big = canvas(sc.size, sc.bg)
+        big[100:160, 100:160] = (60, 70, 220)             # 3600 Pixel: größer als 0,3 % der Bildfläche, ändert den Mittelwert kaum
+        _, hit = det.step(big, 45, 3)
+        self.assertIsNone(hit)
+        self.assertEqual(det.rejected[0], "zu groß")
+        det.step(canvas(sc.size, sc.bg), 45, 3)
+        lit = canvas(sc.size, sc.bg) + np.uint8(30)
+        disc(lit, 600, 300, 6, RED)
+        _, hit = det.step(lit, 45, 3)
+        self.assertIsNone(hit)
+        self.assertIn("Lichtwechsel", det.rejected[0])
+        det.step(canvas(sc.size, sc.bg), 45, 3)
+        _, hit = det.step(sc.with_dot(RED), 45, 3)
+        self.assertIsNotNone(hit)
+        self.assertIsNone(det.rejected)
+
+
     def test_unknown_mode_falls_back_to_robust(self):
         self.assertEqual(camera.Detector("kaputt").mode, "robust")
         self.assertEqual(camera.Detector("classic").mode, "classic")
