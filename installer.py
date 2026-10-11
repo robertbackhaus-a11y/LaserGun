@@ -30,7 +30,7 @@ APP = "LaserGun"
 SRC = Path(__file__).resolve().parent
 VERSION = (SRC / "VERSION").read_text().strip() if (SRC / "VERSION").exists() else "?"
 MIN_PY = (3, 9)
-FILES = ["app.py", "desktop.py", "camera.py", "camctl.py", "camdev.py", "circles.py", "game.py", "scoring.py", "storage.py", "run.py",
+FILES = ["app.py", "desktop.py", "drill.py", "audio.py", "camera.py", "camctl.py", "camdev.py", "circles.py", "game.py", "scoring.py", "storage.py", "run.py",
          "installer.py", "VERSION", "requirements.txt", "README.md", "CHANGELOG.md",
          "LICENSE", "THIRD-PARTY-NOTICES.md"]
 DIRS = ["templates", "static", "scheiben", "assets"]
@@ -155,6 +155,8 @@ def linux_pm():
 def linux_pkgs(pm, what):
     names = {
         "v4l": {"apt-get": ["v4l-utils"], "dnf": ["v4l-utils"], "pacman": ["v4l-utils"], "zypper": ["v4l-utils"]},
+        # Reaktionstraining: Startsignal mit Zeitstempel über PortAudio (sounddevice); ohne läuft der Systemplayer
+        "audio": {"apt-get": ["libportaudio2"], "dnf": ["portaudio"], "pacman": ["portaudio"], "zypper": ["libportaudio2"]},
         # Qt 6.5+ (Desktop-Oberfläche) braucht unter X11 libxcb-cursor, fehlt auf vielen Distributionen
         "qt": {"apt-get": ["libxcb-cursor0", "libegl1"], "dnf": ["xcb-util-cursor", "mesa-libEGL"],
                "pacman": ["xcb-util-cursor"], "zypper": ["libxcb-cursor0"]},
@@ -287,6 +289,12 @@ def check_repos(plat):
             else:
                 warn("libxcb-cursor fehlt (Desktop-Oberfläche) – wird in Schritt 3 installiert.")
                 need["apt"] += linux_pkgs(pm, "qt")
+        code, o = out(["sh", "-c", "ldconfig -p 2>/dev/null | grep -c 'libportaudio.so.2'"])
+        if o.strip().isdigit() and int(o.strip()) > 0:
+            ok("PortAudio vorhanden (Startsignal des Reaktionstrainings)")
+        else:
+            warn("PortAudio fehlt (genauer Startzeitpunkt im Reaktionstraining) – wird in Schritt 3 installiert; ohne läuft der Systemplayer.")
+            need["apt"] += linux_pkgs(pm, "audio")
         plat["pm"] = pm
     elif OS == "mac":
         if shutil.which("uvc-util"):
@@ -410,6 +418,12 @@ def make_venv(target, plat):
         return py
     run([py, "-m", "pip", "install", "--upgrade", "pip", "-q", "--disable-pip-version-check"])
     run([py, "-m", "pip", "install", "-r", str(target / "requirements.txt"), "--disable-pip-version-check"])
+    # Optional: genauer Startzeitpunkt für das Reaktionstraining. Ein Fehler hier darf die Installation nicht verhindern.
+    code, o = out([py, "-m", "pip", "install", "sounddevice>=0.4", "-q", "--disable-pip-version-check"], 600)
+    if code == 0:
+        ok("sounddevice (optional, Startsignal des Reaktionstrainings)")
+    else:
+        warn("sounddevice lässt sich nicht installieren – das Reaktionstraining nutzt den Systemplayer (Zeiten unsicherer).")
     return py
 
 
@@ -427,6 +441,14 @@ def verify(py):
         ok(f"Desktop-Oberfläche: PySide6 {q.split()[1]}")
     else:
         warn("PySide6 nicht verfügbar – LaserGun startet mit Browser-Oberfläche.")
+    code, o = out([str(py), "-c", "import sounddevice as sd; print('SD', sd.__version__, len(sd.query_devices()))"], 60)
+    sd_line = next((l for l in o.splitlines() if l.startswith("SD ")), None)
+    if code == 0 and sd_line and int(sd_line.split()[2]) > 0:
+        ok(f"Audio: sounddevice {sd_line.split()[1]} ({sd_line.split()[2]} Geräte) – genauer Startzeitpunkt")
+    elif code == 0 and sd_line:
+        warn("sounddevice installiert, aber kein Audiogerät gefunden – das Startsignal läuft ggf. über den Systemplayer.")
+    else:
+        warn("sounddevice/PortAudio nicht nutzbar – Startsignal über Systemplayer (Reaktionszeiten ± einige 10 ms unsicherer).")
 
 
 def build_uvc(target):
