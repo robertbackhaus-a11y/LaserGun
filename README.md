@@ -152,6 +152,20 @@ Einstellbar im Programmfenster unter *Einstellungen › Anzeige Zielbereichsrahm
 
 Die Standardwerte sind die bisherige Darstellung. Über die Oberfläche eingegebene Zahlen werden auf den Bereich begrenzt, ungültige Typen oder Farben lehnt LaserGun ab; ungültige Werte in der Datei ersetzt es beim Start durch die Standardwerte und schreibt eine Warnung ins Protokoll. Der Rahmen erscheint nur im Programmfenster, nicht in der Browser-Ansicht.
 
+## Programmende, Abbruch und Speicherfehler
+
+**Was mit den Trainingsdaten geschieht**
+
+| Fall | Ergebnis |
+|---|---|
+| **Einheit regulär beendet** (Session beenden, Serie abgeschlossen, Reaktionsserie fertig) | Alles ist in der Datenbank, die Serie ist als abgeschlossen gekennzeichnet. |
+| **Abbruch** (Serie abbrechen, Training stoppen) | Bis dahin geschossene Schüsse bleiben; die Serie ist als **abgebrochen** gekennzeichnet (im Verlauf „abgebr.“). Ein Abbruch ohne Schuss hinterlässt nichts. |
+| **Fenster schließen** während einer Einheit | Wie ein Abbruch: Die Einheit wird beendet und als abgebrochen gekennzeichnet (eine Session einfach beendet), es werden keine neuen Treffer mehr verarbeitet, ein laufender Ton wird gestoppt, Audioausgabe und Kamera werden freigegeben, der Trainings-Thread endet. Das dauert höchstens wenige Sekunden, auch wenn Audiogerät oder Kamera hängen. Das Ergebnis bleibt erhalten und ist im Verlauf sichtbar. |
+| **Speicherfehler** (Datenträger voll, Datenbank gesperrt) während einer Einheit | Die Einheit läuft weiter, Schüsse bleiben sichtbar und gezählt. Die Statusleiste zeigt „Speichern fehlgeschlagen (N offen)“ und den Knopf **Erneut speichern**. Gespeichert wird außerdem automatisch beim Start der nächsten Einheit und beim Programmende. Wiederholungen schreiben nur, was fehlt, es entstehen keine doppelten Sessions oder Treffer. |
+| **Speicherfehler besteht beim Programmende fort** | Die offenen Teile werden in `data/unsaved.json` gesichert; das Fenster nennt die Datei. Beim nächsten Start übernimmt LaserGun sie in die Datenbank und löscht die Datei. Einheiten, die beim Ende noch offen waren, gelten als abgebrochen. Ist die Datenbank dann noch nicht nutzbar, bleibt die Datei bestehen und die Statusleiste meldet es. |
+
+**Was ausdrücklich nicht abgefangen wird:** LaserGun ist nicht absturzsicher. Bricht der Prozess ab (Absturz, Beenden im Task-Manager, Stromausfall), läuft das kontrollierte Programmende nicht. Schüsse werden einzeln in die Datenbank geschrieben, was dort steht, bleibt erhalten, und offene Einheiten schließt LaserGun beim nächsten Start als abgebrochen (ohne Kennzahlen wie die Reaktionszeit-Statistik). Nach einem Speicherfehler noch nicht in `data/unsaved.json` gesicherte Schüsse der letzten Sekunden gehen bei einem Absturz verloren. Kann auch die Wiederherstellungsdatei nicht geschrieben werden (zum Beispiel Datenträger voll), bleiben die Ergebnisse nur im Programm und gehen beim Beenden verloren; die Meldung weist darauf hin. Gesichert werden nur SQLite-Schreibfehler, keine anderen Dateisystemfehler. In normalem Betrieb gibt es `unsaved.json` nicht.
+
 ## Empfindlichkeit einstellen
 
 Ohne laufende Session werden Schüsse als **Testtreffer** angezeigt.
@@ -200,7 +214,7 @@ Die Software wird **ohne jede Gewährleistung** bereitgestellt. Lizenzen der ver
 
 `data/lasergun.db` (SQLite: Sessions, Treffer und die Serien von Distanzsimulation, Fangschuss und Reaktion), `data/snapshots/` (Kamerabild je Session), `data/settings.json`, `data/lasergun.log` (Protokoll).
 Backup = `data/` kopieren. Neue Tabellen legt LaserGun beim Start selbst an; vorhandene Trainingsdaten bleiben erhalten.
-Lässt sich beim Beenden einer Einheit nicht in die Datenbank schreiben (Datenträger voll, Datei gesperrt), beendet LaserGun die Einheit trotzdem, zeigt die Ergebnisse an und meldet in der Statusleiste „Speichern fehlgeschlagen“. Die Ergebnisse sind dann möglicherweise nicht dauerhaft gesichert. Ist die Datenbankdatei unlesbar, legt LaserGun sie als `lasergun.db.corrupt-<Zeit>` beiseite (nicht gelöscht) und beginnt mit einer neuen.
+Wie die Daten beim Beenden, bei einem Abbruch und bei Speicherfehlern behandelt werden, steht im Abschnitt „Programmende, Abbruch und Speicherfehler“. Ist die Datenbankdatei unlesbar, legt LaserGun sie als `lasergun.db.corrupt-<Zeit>` beiseite (nicht gelöscht) und beginnt mit einer neuen.
 
 ## Fehler
 
@@ -209,7 +223,7 @@ Lässt sich beim Beenden einer Einheit nicht in die Datenbank schreiben (Datentr
 | Kamera lässt sich nicht öffnen | Kamerarecht für Terminal, anderen Index probieren, andere Apps (FaceTime/Zoom) schließen |
 | Kamera startet nicht sauber / Bild hängt | App versucht es automatisch erneut. Sonst „Kamera neu verbinden“ (Kamera-Panel). Andere Apps mit Kamerazugriff schließen, USB direkt statt über Hub. iPhone-Kontinuitätskamera kann die Indizes verschieben |
 | Port belegt | `PORT=5055 python3 run.py` |
-| Meldung „Speichern fehlgeschlagen“ in der Statusleiste | Freien Platz und Schreibrechte für den Ordner `data/` prüfen, `data/lasergun.log` ansehen; die angezeigten Ergebnisse dieser Einheit kopieren, bevor LaserGun beendet wird |
+| Meldung „Speichern fehlgeschlagen (N offen)“ in der Statusleiste | Freien Platz und Schreibrechte für den Ordner `data/` prüfen, `data/lasergun.log` ansehen, dann **Erneut speichern** drücken. Was fehlt, wird beim Programmende notfalls in `data/unsaved.json` gesichert (siehe „Programmende, Abbruch und Speicherfehler“) |
 | Meldung „Der Anwendungsdienst antwortet nicht“ / „Unvollständige Antwort“ | Die Oberfläche zeigt den letzten gültigen Stand und erholt sich selbst, sobald der Dienst wieder antwortet; hält es an, LaserGun neu starten und `data/lasergun.log` prüfen |
 | Pakete kaputt | Installer erneut ausführen (legt `.venv` bei Bedarf neu an) |
 | Zugriff vom iPad/Handy | Panel Netzwerk → freigeben → neu starten (siehe oben) |

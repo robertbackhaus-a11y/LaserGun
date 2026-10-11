@@ -12,6 +12,15 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
 
+## In Abnahme: 2.4.0 (Sitzungsabschluss und Ausfallsicherheit)
+
+Stand der Entwicklung, noch nicht freigegeben (PR #6); die Einschränkungen unten gelten bis zur Freigabe unverändert weiter.
+
+- **Kontrolliertes Programmende:** Das Schließen des Qt-Fensters beendet eine laufende Einheit (Serien als abgebrochen gekennzeichnet), verarbeitet keine neuen Treffer mehr, stoppt den Ton, gibt Audio und Kamera frei und beendet den Trainings-Thread, mit begrenzten Wartezeiten
+- **Erneutes Speichern:** Ergebnisse, die nach einem Speicherfehler nur im Programm stehen, werden in einem Journal geführt und lassen sich per Knopf, beim Start der nächsten Einheit und beim Programmende erneut speichern, ohne Doppelte
+- **Wiederherstellungsdatei `data/unsaved.json`:** nur bei fortbestehendem Speicherfehler; wird beim nächsten Start in die Datenbank übernommen. Keine zweite Datenbank, keine Warteschlange, kein Hintergrunddienst
+- **Nicht abgedeckt, ausdrücklich:** Absturz, Prozessende und Stromausfall (keine vollständige Absturzsicherheit); ein Datenträger, auf dem auch die Wiederherstellungsdatei nicht schreibbar ist; Fehler, die keine SQLite-Fehler sind
+
 ## Status nach 2.3.0
 
 ### 2.3.0 – Abgeschlossen (Stabilisierung und Zielbereich)
