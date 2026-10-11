@@ -1,6 +1,8 @@
 # LaserGun – Entwicklungsroadmap ab 2.0.1
 
-Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.0.2 sind Planungsvorschläge.
+Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
+
+**Status:** Version **2.0.2 ist abgeschlossen** (Tag `v2.0.2`, Merge-Commit `a739fae`). Die nächste Phase 2.1.0 ist dokumentiert, aber noch nicht begonnen.
 
 ## Leitlinien
 
@@ -10,13 +12,51 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
 
+## Status nach 2.0.2
+
+### 2.0.2 – Abgeschlossen
+
+- API-Sicherheit verbessert (Host-/Origin-/Content-Type-Prüfung, striktes JSON)
+- Kamerastabilität und Fehlerbehandlung verbessert (Fehler im Kamera-Thread, Freigabe, Wiederverbindung mit Pause)
+- DirectShow-Initialisierung korrigiert (MJPG wird unter Windows nach der Auflösung ausgehandelt und zurückgelesen)
+- Lock-Haltezeiten reduziert
+- Konfigurationsspeicherung abgesichert (atomar, Sicherung, beschädigte Datei wird nicht still ersetzt)
+- Eingabevalidierung erweitert
+- Qt-Löschbestätigung ergänzt
+- Automatisierte Regressionstests aufgebaut (307 Tests, lokal; **keine CI**)
+- Praxistest durchgeführt (Umfang siehe unten)
+
+### Referenzaufbau aus dem Praxistest (Windows 11, USB-Kamera)
+
+| Parameter | Wert |
+|---|---|
+| Kameraauflösung / Format | 1280 × 720, MJPG (vorher YUY2) |
+| Bildrate | ca. 30 fps (vorher ca. 4,2 fps) |
+| Gain | 0 |
+| Belichtung | 400 (angeforderter Wert) |
+| Schwelle | 45 |
+| Mindest-Blobfläche | 3 Pixel |
+| Sperrzeit | 250 ms |
+| Kameraabstand zur Scheibe | 160 cm |
+| Treffererkennung | 21 von 21 auf hellem und dunklem Hintergrund |
+
+Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen**: LaserGun fordert 400 (40 ms) an, Windows rundet auf 2⁻⁵ s, eine Rückmeldung der Kamera gibt es nicht. Der Anwender hat den Praxistest als abgeschlossen gemeldet. Einzeln dokumentiert sind Kamera/Bildrate und Treffererkennung; Freies Training, Distanzsimulation beziehungsweise Fangschuss, Kalibrierung, Wertung, Kamera-Wiederverbindung und LAN-Zugriff sind **nicht einzeln dokumentiert**.
+
+### Offene Themen aus dem Praxistest (noch nicht umgesetzt)
+
+- **CAM-03:** Kameraauflösung und Format künftig konfigurierbar machen (mehr Pixel auf der Scheibe).
+- **CAM-04:** Initialisierungszeit reduzieren (Start dauert ca. 5–6 s; jeder `cap.set()`-Aufruf baut den DirectShow-Graphen neu auf).
+- **CV-08:** Gesättigte beziehungsweise nahezu weiße Laserpunkte untersuchen (bei Gain 40: Rotanstieg 26–51 gegenüber Helligkeitsanstieg 110–170).
+- **CV-09:** Fehlauslösungen durch Bewegung im Bild untersuchen.
+- **UI-03:** Warnung bei zu kleiner Zielabbildung (Laserpunkt kleiner als die Mindestgröße der Erkennung).
+
 ## Vorgeschlagene Releasefolge
 
 | Release | Ziel | Hauptarbeiten | Abnahme / Exit-Kriterien |
 |---|---|---|---|
-| **2.0.1** | Gesicherte Ausgangsbasis | Git-Tag, Originalquellen, keine Modifikation | privates Remote und Tag verifiziert (Phase 5) |
-| **2.0.2** | Technische Absicherung | API-Origin/Host und Content-Type, Kamera-Exception/Release/Reconnect, Lock-Hygiene, atomares `settings.json`, Eingabevalidierung, Löschbestätigung Qt, erste Geometrie-/Persistenztests | API-Sicherheitsregression und Wertungsreferenztests bestanden; keine fachliche Änderung |
-| **2.1.0** | Mess- und Testplattform | Erkennung ohne Kamera aufrufbar, verlustfreie Frame-Aufzeichnung mit Metadaten, Replay, synthetische Testfälle, Timing und Kamera-Soll/Ist-Diagnose | Replay deterministisch; TP/FP/FN, Positionsfehler, Frame- und Callback-Dauer auswertbar |
+| **2.0.1** ✔ | Gesicherte Ausgangsbasis | Git-Tag, Originalquellen, keine Modifikation | privates Remote und Tag verifiziert (Phase 5) |
+| **2.0.2** ✔ abgeschlossen (`v2.0.2`) | Technische Absicherung | API-Origin/Host und Content-Type, Kamera-Exception/Release/Reconnect, Lock-Hygiene, atomares `settings.json`, Eingabevalidierung, Löschbestätigung Qt, erste Geometrie-/Persistenztests, DirectShow-Kamera-Initialisierung (Praxisbefund) | API-Sicherheitsregression und Wertungsreferenztests bestanden; keine fachliche Änderung. Erreicht: 307 Tests lokal bestanden, Praxistest durchgeführt |
+| **2.1.0** | Mess- und Testplattform | Erkennung ohne Kamera aufrufbar, verlustfreie Frame-Aufzeichnung mit Metadaten, Replay, synthetische Testfälle, Timing und Kamera-Soll/Ist-Diagnose, Ausbau der Diagnose, Messung von Verarbeitungslatenzen und Frame-Verlusten, einfache GitHub-Actions-CI (Syntax und Tests) | Replay deterministisch; TP/FP/FN, Positionsfehler, Frame- und Callback-Dauer auswertbar |
 | **2.2.0** | Erkennungsgenauigkeit | Blob-Score/Größen- und Formfilter vergleichen, Pixelkoordinaten-Offset prüfen, Schutzfenster bei Belichtungswechsel, Pulssignatur und Kamera-Rückprüfung untersuchen; Optimierungen selektiv übernehmen | messbarer Qualitätsgewinn ohne nachteiligen Recall; Referenzdaten für mehrere Bedingungen |
 | **2.3.0** | Architektur und Daten | Zustandsklasse, vereinheitlichte serverseitige Aggregation, Qt-Fehlerpfade/Blockaden, `PRAGMA user_version`, additive Migrationen, Kalibrier-/Geometrie-/App-Version und Erkennungsparameter je Einheit persistieren | Bestehende DB migriert ohne Datenverlust, Sim/Game-Auswertung historisch reproduzierbar, Qt/Web gleichwertig |
 | **2.4.0** | Erweiterbarkeit und Funktionen | Entscheidung Datenquelle `scheiben/` vs. `game.py`, versionierte Scheibendefinition, Zonenzuordnung und Punkte flexibler, Session-Export/Detailauswertung, neue Scheibentypen nach fachlicher Freigabe | alte Übungs-IDs und Ergebnisse gültig, neue Definition mit Regressionstest, vollständige Darstellung in beiden UIs |
@@ -30,14 +70,16 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Die Review-Berichte im Repo als Dokumentation versionieren, sofern vom Maintainer gewünscht.
 - Separaten Qualitäts-/Security-Review ausführen: der bislang als Phase 5 bezeichnete Bericht ist Architektur, nicht Security.
 
-### E1 – Safety Net und Sicherheit (2.0.2)
+### E1 – Safety Net und Sicherheit (2.0.2) – abgeschlossen
 
-- **SEC-01:** `app.py` Schreibendpunkte, besonders `/api/net`, gegen Browser-Cross-Site-Zugriffe und DNS-Rebinding absichern (Phase 1 C-1). Sicherheits- und Negativtests erstellen.
-- **CAM-01:** `_run/_loop` Ausnahmebehandlung, Kamera-Freigabe, Log und Wiederanlauf (Phase 5 A-2).
-- **ARC-01:** Lock-Haltezeiten in `/api/state` und Sessionstart verkürzen; Semantik der JSON-Antwort erhalten (Phase 5 A-1/A-5).
-- **CFG-01:** Einstellungen atomar mit eigenem Lock speichern; beschädigte Datei melden statt stumm defaults zu übernehmen (Phase 5 A-3).
-- **TEST-01:** Referenzpunkte und Grenzfälle für `scoring`, `circles`, `game`, temporäre SQLite-Datenbank (Phasen 2/4/5).
-- **UI-01:** Qt-Löschbestätigung, defensive Behandlung fehlerhafter API-Antworten (Phase 2 F-1; Phase 5 A-6).
+- ✔ **SEC-01:** `app.py` Schreibendpunkte, besonders `/api/net`, gegen Browser-Cross-Site-Zugriffe und DNS-Rebinding absichern (Phase 1 C-1). Sicherheits- und Negativtests erstellen.
+- ✔ **CAM-01:** `_run/_loop` Ausnahmebehandlung, Kamera-Freigabe, Log und Wiederanlauf (Phase 5 A-2).
+- ✔ **ARC-01:** Lock-Haltezeiten in `/api/state` und Sessionstart verkürzen; Semantik der JSON-Antwort erhalten (Phase 5 A-1/A-5).
+- ✔ **CFG-01:** Einstellungen atomar mit eigenem Lock speichern; beschädigte Datei melden statt stumm defaults zu übernehmen (Phase 5 A-3).
+- ✔ **TEST-01:** Referenzpunkte und Grenzfälle für `scoring`, `circles`, `game`, temporäre SQLite-Datenbank (Phasen 2/4/5). Grundlage geschaffen (307 Tests); Detektor-Tests ohne Kamera und Replay folgen in 2.1.0.
+- ◐ **UI-01:** Qt-Löschbestätigung, defensive Behandlung fehlerhafter API-Antworten (Phase 2 F-1; Phase 5 A-6). Umgesetzt ist die Löschbestätigung; die defensive Behandlung fehlerhafter API-Antworten im Qt-Poll ist weiterhin offen (siehe UI-02).
+- ✔ **API-02:** Eingabevalidierung für die API-Routen (ungültige Eingaben ergeben 400 statt 500, entartete Ziele und Kalibrierecken werden abgewiesen).
+- ✔ **CAM-00:** DirectShow-Initialisierung korrigiert (Praxisbefund: YUY2 mit ca. 4,2 fps statt MJPG mit ca. 30 fps); Rücklesen von Format, Größe und Bildrate unter Windows, ein Ersatzversuch, Diagnose unter `/diag`.
 
 ### E2 – Detektor-Messbarkeit (2.1.0)
 
@@ -45,13 +87,14 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - **CV-02:** Verlustfreie Frameaufzeichnung mit Zeitstempel, Parametern, Annotation; Replay ohne Hardware.
 - **CV-03:** Metriken TP/FP/FN, False Positives/min, Trefferpositionsfehler, Latenz; synthetische Frame-Sets.
 - **CV-04:** Instrumentierung tatsächlicher Kameraeigenschaften und getrennte Verarbeitungs-, Callback-, Speicher- und Anzeigedauer.
+- **OPS-00:** Einfache GitHub-Actions-CI (Syntaxprüfung und Testsuite); die vollständige CI mit Plattformmatrix bleibt OPS-03 (3.0.0).
 
 ### E3 – Erkennungsoptimierung (2.2.0)
 
 - **CV-05:** Blobauswahl nach aussagekräftigem Score vs. nur Größe, obere Flächenbegrenzung/Filter; messbasierte Annahme.
 - **CV-06:** 0,5-Pixel-Konventionsabweichung mit synthetischen Punkten validieren.
 - **CV-07:** Impuls-Anstieg/Abfall und Sperrzeit vergleichen; keine unnötige Verzögerung einführen.
-- **CAM-02:** Angefordert vs. tatsächlich wirksam für Belichtung/Gain/FPS; Schutz bei Parameteränderung.
+- **CAM-02:** Angefordert vs. tatsächlich wirksam für Belichtung/Gain/FPS; Schutz bei Parameteränderung. In 2.0.2 teilweise umgesetzt: Format, Größe und Bildrate werden unter Windows zurückgelesen; Belichtung und Gain sind weiterhin offen.
 - **PERF-01:** JPEG nur bei Bedarf / Frame-Kopien vermeiden, nur nach Vorher-Nachher-Messung.
 - **PERF-02:** Queue für Trefferpersistenz nur nach nachgewiesener Blockade – Risiko des Verlusts nichtpersistierter Treffer beachten (Phase 5).
 
@@ -90,8 +133,8 @@ flowchart LR
   F --> R
 ```
 
-- **Gate G0:** Git-Baseline reproduzierbar wiederherstellbar.
-- **Gate G1:** Sicherheitsfixes und Wertungsreferenzen unter CI geprüft.
+- **Gate G0:** Git-Baseline reproduzierbar wiederherstellbar. ✔ erfüllt (`v2.0.1`, `v2.0.2`).
+- **Gate G1:** Sicherheitsfixes und Wertungsreferenzen unter CI geprüft. Für 2.0.2 lokal erfüllt (307 Tests); die CI-Anbindung fehlt noch (OPS-00, 2.1.0).
 - **Gate G2:** Detektor exakt reproduzierbar und messbar.
 - **Gate G3:** Änderungen bestehen Blindvergleich gegen Referenzsequenzen; die Qualität verschlechtert sich nicht.
 - **Gate G4:** Migration von einer 2.0.1-Datenbank inkl. Restore erfolgreich.
