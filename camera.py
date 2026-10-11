@@ -530,13 +530,13 @@ class Camera:
                 last_hit = now
                 self._report(found, w, h)
             elif peak is not None:
-                if now - self._reject_log >= 2.0 and (self.detector.rejected or peak * 2 >= self.threshold):
+                if now - self._reject_log >= 2.0 and (self.detector.rejected or peak >= self.threshold):
                     self._reject_log = now
                     if self.detector.rejected:
                         why, area, bw, bh = self.detector.rejected
                         log.info("Kandidat verworfen: %s (Fläche %d, %d×%d, Peak %d, Bild %dx%d)", why, area, bw, bh, peak, w, h)
                     else:
-                        log.info("Rotanstieg unter der Schwelle (Peak %d, Schwelle %d) oder zu klein (Mindestgröße %d)",
+                        log.info("Rotanstieg ohne Treffer (Peak %d, Schwelle %d): Bereich kleiner als die Mindestgröße %d",
                                  peak, self.threshold, self.min_area)
                 self._peaks.append(peak)
                 self.noise = int(np.percentile(self._peaks, 95))
