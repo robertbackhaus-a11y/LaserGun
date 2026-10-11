@@ -13,11 +13,13 @@
   "camera": {
    "device": "",
    "error": "",
+   "format": "",
    "fps": 0.0,
    "h": 720,
    "index": 0,
    "last_peak": null,
    "noise": 0,
+   "note": "",
    "ok": false,
    "reconnects": 0,
    "w": 1280
@@ -172,11 +174,13 @@
   "camera": {
    "device": "",
    "error": "",
+   "format": "",
    "fps": 0.0,
    "h": 720,
    "index": 0,
    "last_peak": null,
    "noise": 0,
+   "note": "",
    "ok": false,
    "reconnects": 0,
    "w": 1280
@@ -853,11 +857,13 @@
   "camera": {
    "device": "",
    "error": "",
+   "format": "",
    "fps": 0.0,
    "h": 720,
    "index": 0,
    "last_peak": null,
    "noise": 0,
+   "note": "",
    "ok": false,
    "reconnects": 0,
    "w": 1280
@@ -1521,11 +1527,13 @@
   "camera": {
    "device": "",
    "error": "",
+   "format": "",
    "fps": 0.0,
    "h": 720,
    "index": 0,
    "last_peak": null,
    "noise": 0,
+   "note": "",
    "ok": false,
    "reconnects": 0,
    "w": 1280
@@ -1600,11 +1608,13 @@
   "camera": {
    "device": "",
    "error": "",
+   "format": "",
    "fps": 0.0,
    "h": 720,
    "index": 0,
    "last_peak": null,
    "noise": 0,
+   "note": "",
    "ok": false,
    "reconnects": 0,
    "w": 1280
@@ -2381,11 +2391,13 @@
   "camera": {
    "device": "",
    "error": "",
+   "format": "",
    "fps": 0.0,
    "h": 720,
    "index": 0,
    "last_peak": null,
    "noise": 0,
+   "note": "",
    "ok": false,
    "reconnects": 0,
    "w": 1280

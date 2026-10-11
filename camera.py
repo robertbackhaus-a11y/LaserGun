@@ -16,6 +16,33 @@ import numpy as np
 
 log = logging.getLogger("lasergun.cam")
 
+LOW_FPS = 10.0          # darunter weist die Statusanzeige darauf hin, dass die Treffererkennung beeinträchtigt sein kann
+
+
+class FpsMeter:
+    """Bildrate aus den tatsächlichen Zeitpunkten gelesener Frames (gleitendes Fenster, monotone Zeit).
+
+    Nicht aus CAP_PROP_FPS: Der Treiber meldet dort oft den angeforderten statt des gelieferten Wertes. Das Fenster
+    umfasst mindestens die letzten `min_frames` Bilder, damit auch sehr langsame Kameras eine Rate anzeigen."""
+
+    def __init__(self, window=2.0, min_frames=5):
+        self.window, self.min_frames = window, min_frames
+        self._t = deque()
+
+    def reset(self):
+        self._t.clear()
+
+    def add(self, t):
+        self._t.append(t)
+        while len(self._t) > self.min_frames and t - self._t[0] > self.window:
+            self._t.popleft()
+
+    def fps(self):
+        if len(self._t) < self.min_frames:
+            return 0.0
+        span = self._t[-1] - self._t[0]
+        return (len(self._t) - 1) / span if span > 0 else 0.0
+
 
 class Camera:
     def __init__(self, index=0, width=1280, height=720, fps=30, on_hit=None, on_open=None, resolver=None):
@@ -33,7 +60,8 @@ class Camera:
         self.size = (width, height)
         self.ok = False
         self.error = ""
-        self.fps = 0.0
+        self.fps = 0.0                  # gemessen aus den Zeitpunkten tatsächlich gelesener Frames (FpsMeter)
+        self._meter = FpsMeter()
         self.noise = 0
         self.last_peak = None
         self._peaks = deque(maxlen=30)
@@ -50,7 +78,7 @@ class Camera:
         self.crash_backoff = (1.0, 30.0)  # nach unerwartetem Fehler: 1 s, verdoppelt sich je Fehlversuch, höchstens 30 s
         self.stable_s = 10.0            # so lange muss ein Durchlauf fehlerfrei laufen, damit die Wartezeit zurückgesetzt wird
         self.crashes = 0                # Anzahl unerwarteter Fehler im Kamera-Thread (Diagnose)
-        self.mode = None                # ausgehandelter Kameramodus (nur Windows), für /diag und das Protokoll
+        self.mode = None                # tatsächlicher Kameramodus (Format, Größe, Rate), für Statusanzeige, /diag und Protokoll
 
     # --- Steuerung -------------------------------------------------------
     def start(self):
@@ -95,10 +123,26 @@ class Camera:
             return None if self._frame is None else self._frame.copy()
 
     def status(self):
+        fourcc = (self.mode or {}).get("fourcc", "")
         return {"ok": self.ok, "error": self.error, "fps": round(self.fps, 1),
                 "noise": self.noise, "last_peak": self.last_peak,
                 "w": self.size[0], "h": self.size[1], "index": self.index, "reconnects": self.reconnects,
-                "device": self.device}
+                "device": self.device, "format": "" if fourcc == "?" else fourcc, "note": self._note()}
+
+    def _note(self):
+        """Kurzer Hinweis für die Anzeige (leer = nichts auffällig). Ändert keine Kameraeinstellung."""
+        if not self.ok:
+            return ""
+        parts = []
+        rw, rh = self.req[0], self.req[1]
+        if self.size != (rw, rh):
+            parts.append(f"Angefordert {rw}×{rh}, die Kamera liefert {self.size[0]}×{self.size[1]}.")
+        if self.mode and self.mode.get("ok") is False:
+            parts.append(f"Kein MJPG ({self.mode.get('fourcc') or '?'}) – die Bildrate kann bei hoher Auflösung stark begrenzt sein.")
+        fps = self.fps
+        if 0 < fps < LOW_FPS:
+            parts.append(f"Nur {fps:.1f} fps – die Treffererkennung kann dadurch beeinträchtigt sein.")
+        return " ".join(parts)
 
     # --- Loop ------------------------------------------------------------
     def _open(self):
@@ -115,6 +159,8 @@ class Camera:
             backend = cv2.CAP_V4L2
         t0 = time.time()
         self.mode = None
+        self.fps = 0.0
+        self._meter.reset()
         cap = self._open_capture(backend)
         try:
             log.info("Öffne Kamera %s (%s): %s in %.2fs", self.index, self.device or "?",
@@ -204,6 +250,16 @@ class Camera:
             pass
         return cap
 
+    def _read_mode(self, cap):
+        """Tatsächlichen Modus nur lesen (Linux/macOS; unter Windows setzt _configure_windows ihn bereits). Keine Änderung."""
+        try:
+            got = self._negotiated(cap)
+        except Exception:  # noqa: BLE001
+            log.debug("Kameramodus konnte nicht gelesen werden", exc_info=True)
+            return
+        self.mode = {"ok": None, **got, "reihenfolge": "unverändert (keine Rückprüfung außerhalb von Windows)"}
+        log.info("Kameramodus (gelesen): %s %dx%d@%g", got["fourcc"], got["w"], got["h"], got["fps"])
+
     @staticmethod
     def _release(cap):
         """Kamera freigeben; Fehler dabei werden protokolliert und nie weitergereicht."""
@@ -257,6 +313,8 @@ class Camera:
                                   "Neuer Versuch läuft automatisch …")
                     stop.wait(min(self.open_retry[1], self.open_retry[0] * tries))
                     continue
+                if self.mode is None:
+                    self._read_mode(cap)
                 self.ok, self.error = True, ""
                 if tries > 1 or self.reconnects:
                     msg = f"Kamera {self.index} verbunden (Versuch {tries}, Neuverbindungen {self.reconnects})"
@@ -277,6 +335,7 @@ class Camera:
                 self.error = f"Kamerafehler ({type(e).__name__}: {e}) – neuer Versuch läuft automatisch …"
             finally:
                 self._release(cap)                      # Gerät freigeben, auch bei Fehlern
+            self.fps = 0.0                              # keine veraltete Rate anzeigen, solange keine Bilder kommen
             if stop.is_set():
                 break
             self.ok = False
@@ -309,7 +368,8 @@ class Camera:
     def _loop(self, cap, stop):
         """Bildschleife. Rückgabe True = Stream hängt (Neuverbindung nötig), False = gestoppt."""
         prev, last_hit = None, 0.0
-        t0, n, last_ok = time.time(), 0, time.time()
+        last_ok = time.time()
+        self._meter.reset()
         while not stop.is_set():
             if self._props:
                 with self._lock:
@@ -323,6 +383,8 @@ class Camera:
                 time.sleep(0.02)
                 continue
             last_ok = time.time()
+            self._meter.add(time.monotonic())
+            self.fps = self._meter.fps()
             h, w = frame.shape[:2]
             self.size = (w, h)
             b, g, r = cv2.split(frame)
@@ -346,9 +408,6 @@ class Camera:
                 self._frame = frame
                 if ok2:
                     self._jpeg = jpg.tobytes()
-            n += 1
-            if time.time() - t0 >= 1.0:
-                self.fps, t0, n = n / (time.time() - t0), time.time(), 0
         return False
 
     def _detect(self, diff, peak, w, h):

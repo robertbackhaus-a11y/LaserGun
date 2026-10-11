@@ -32,7 +32,8 @@ class IdleState(ApiCase):
         self.assertEqual((s["sim"], s["sim_result"], s["game"], s["game_result"]), (None, None, None, None))
         self.assertEqual(s["access"], {"role": "local", "has_pw": False})
         self.assertEqual(s["camera"], {"ok": False, "error": "", "fps": 0.0, "noise": 0, "last_peak": None,
-                                       "w": 1280, "h": 720, "index": 0, "reconnects": 0, "device": ""})
+                                       "w": 1280, "h": 720, "index": 0, "reconnects": 0, "device": "", "format": "",
+                                       "note": ""})
         self.assertEqual(set(s["camctl"]), {"ok", "name", "hint", "platform"})
         self.assertEqual(s["expo"], {"msg": "", "ok": None, "ts": 0})
         self.assertNotIn("net_pw", s["settings"])
