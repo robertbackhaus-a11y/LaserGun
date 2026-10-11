@@ -37,7 +37,7 @@ import game as wild
 import storage
 import camctl
 import camdev
-from camera import Camera
+from camera import DETECTORS, Camera
 from scoring import Target
 
 BASE = Path(__file__).resolve().parent
@@ -53,6 +53,7 @@ DEFAULTS = {
     "camera_uid": "",
     "camera_width": 1280,  # gewünschte Kameraauflösung (aus CAMERA_RESOLUTIONS); fehlt der Eintrag: 1280×720 wie bisher
     "camera_height": 720,
+    "detector": "robust",  # Treffererkennung: "robust" (ab 2.2.0) oder "classic" (Verhalten von 2.1.0, Rückfall per Hand in settings.json)
     "threshold": 45,       # Empfindlichkeit: kleiner = empfindlicher
     "min_area": 3,         # min. Blobgröße in px
     "cooldown_ms": 250,    # Sperrzeit gegen Doppelzählung
@@ -199,6 +200,15 @@ def _sanitize_camera_settings():
 
 
 _sanitize_camera_settings()
+
+
+def _sanitize_detector():
+    if settings.get("detector") not in DETECTORS:
+        log.warning("Ungültige Erkennungsart in den Einstellungen (%r) – Standard %s", settings.get("detector"), DEFAULTS["detector"])
+        settings["detector"] = DEFAULTS["detector"]
+
+
+_sanitize_detector()
 storage.init()
 
 lock = threading.Lock()
@@ -380,7 +390,7 @@ def _resolve_cam():
 
 def _new_camera():
     return Camera(settings["camera_index"], width=settings["camera_width"], height=settings["camera_height"],
-                  on_hit=on_hit, on_open=_on_cam_open, resolver=_resolve_cam)
+                  detector=settings["detector"], on_hit=on_hit, on_open=_on_cam_open, resolver=_resolve_cam)
 
 
 cam = _new_camera()
@@ -1044,7 +1054,7 @@ def diag():
              f"Belichtung: {json.dumps(EXPO, ensure_ascii=False)} · Steuerung {camctl.tool()}",
              "Einstellungen: " + json.dumps({k: settings.get(k) for k in ("camera_index", "camera_name", "uvc_device",
                                             "auto_exposure", "exposure", "gain", "threshold", "min_area",
-                                            "cooldown_ms")}, ensure_ascii=False),
+                                            "cooldown_ms", "camera_width", "camera_height", "detector")}, ensure_ascii=False),
              "", "---- Protokoll (letzte 300 Zeilen) ----"]
     tail = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-300:] if LOG_FILE.exists() else []
     return Response("\n".join(lines + tail), mimetype="text/plain; charset=utf-8")

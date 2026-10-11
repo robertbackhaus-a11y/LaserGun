@@ -813,14 +813,42 @@ class DetectionUnchanged(CameraCase):
         self.assertEqual(len(hits), 1)
 
     def test_larger_blob_wins_over_smaller_brighter_one(self):
-        # 2.0.1-Verhalten (Phase 3): der flächengrößte Blob wird gemeldet, nicht der hellste
+        # 2.0.1-Verhalten (Phase 3), weiterhin gültig im Modus "classic" (Rückfall): der flächengrößte Blob wird gemeldet
         f = blank()
         f[10:20, 10:20] = (0, 0, 120)                             # groß, mäßig hell
         f[50:53, 100:103] = (0, 0, 255)                           # klein, hell
-        _, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5)
+        _, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5, detector="classic")
         x, y, _ = hits[0]
         self.assertAlmostEqual(x, 14.5 / W, places=2)
         self.assertAlmostEqual(y, 14.5 / H, places=2)
+
+    def test_oversized_blob_is_skipped_in_robust_mode(self):
+        # 2.2.0 (CV-09): der ausgedehnte Bereich ist kein Laserpunkt, der kleine helle Punkt wird gemeldet
+        f = blank()
+        f[10:20, 10:20] = (0, 0, 120)
+        f[50:53, 100:103] = (0, 0, 255)
+        _, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5)
+        self.assertEqual(len(hits), 1)
+        self.assertAlmostEqual(hits[0][0], 101 / W, places=2)
+        self.assertAlmostEqual(hits[0][1], 51 / H, places=2)
+
+    def test_saturated_white_dot_is_reported_through_the_camera_thread(self):
+        f = blank()
+        f[35:38, 63:66] = (255, 255, 255)
+        cam, hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][:2], (64 / W, 36 / H))
+        self.assertEqual(cam.last_peak, hits[0][2])
+        _, classic_hits = self.run_frames([blank()] * 8 + [f] + [blank()] * 5, detector="classic")
+        self.assertEqual(classic_hits, [])                        # das bisherige Verfahren sieht ihn nicht
+
+    def test_cooldown_applies_to_the_brightness_path_too(self):
+        f1, f2 = blank(), blank()
+        f1[35:38, 63:66] = (255, 255, 255)
+        f2[10:13, 20:23] = (255, 255, 255)
+        frames = [blank()] * 8 + [f1] + [blank()] * 3 + [f2] + [blank()] * 5
+        self.assertEqual(len(self.run_frames(frames, cooldown=0.25)[1]), 1)
+        self.assertEqual(len(self.run_frames(frames, cooldown=0.0)[1]), 2)
 
     def test_callback_error_is_logged_and_capture_continues(self):
         frames = [blank()] * 8 + [dot_frame()] + [blank()] * 5
