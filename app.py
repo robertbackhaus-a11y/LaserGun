@@ -70,6 +70,10 @@ DEFAULTS = {
     # Fangschuss
     "game_ex": "sau_front", "game_real": 3, "game_sim": 10, "game_n": 10, "game_corners": None,
     "game_style": None,
+    # Zielbereich: nur Treffer innerhalb des Rechtecks um die Ziele/das Blatt/die Zonen plus Rand zählen (Spiegelungen)
+    "area_enabled": True,  # False: das ganze Bild zählt
+    "area_margin": 25,     # Rand in % der Breite/Höhe des Rechtecks
+    "area_min_margin": 5,  # …mindestens so viel in % des Bildes
     # Reaktionstraining (Zufalls-Beep)
     "drill_zones": [], "drill_distance": 3, "drill_n": 10, "drill_dmin": 2.0, "drill_dmax": 5.0,
     "drill_timeout": 4.0, "drill_pause": 3.0, "drill_comp_ms": 0, "drill_pen": None,
@@ -187,6 +191,8 @@ def _save_failed():
 # dann den tatsächlich gelieferten und zeigt ihn an.
 CAMERA_RESOLUTIONS = ((640, 480), (1280, 720), (1920, 1080))
 DEFAULT_RESOLUTION = (1280, 720)
+AREA_MARGIN_MAX = 100      # Obergrenzen der Einstellungen in %
+AREA_MIN_MARGIN_MAX = 50
 
 
 settings = load_settings()
@@ -254,6 +260,23 @@ def _sanitize_drill_settings():
 _sanitize_drill_settings()
 
 
+def _sanitize_area_settings():
+    """Unbrauchbare Werte des Zielbereichs in den Einstellungen durch die Standardwerte ersetzen."""
+    if not isinstance(settings.get("area_enabled"), bool):
+        log.warning("Ungültiger Wert für area_enabled (%r) – Standard", settings.get("area_enabled"))
+        settings["area_enabled"] = DEFAULTS["area_enabled"]
+    for key, hi in (("area_margin", AREA_MARGIN_MAX), ("area_min_margin", AREA_MIN_MARGIN_MAX)):
+        v = settings.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= hi:
+            log.warning("Ungültiger Wert für %s (%r) – Standard %s", key, v, DEFAULTS[key])
+            settings[key] = DEFAULTS[key]
+        else:
+            settings[key] = int(round(v))
+
+
+_sanitize_area_settings()
+
+
 def _init_storage():
     """Datenbank anlegen bzw. öffnen. Eine unlesbare Datei (keine SQLite-Datenbank, beschädigt) wird nicht gelöscht, sondern als
     ``lasergun.db.corrupt-<Zeit>`` beiseitegelegt, danach beginnt eine neue Datenbank – sonst ließe sich LaserGun nicht mehr starten.
@@ -293,9 +316,13 @@ def _mark_epoch():
     _epoch_t = time.monotonic()
 
 
-def _area_of_points(*point_lists):
-    """Zielbereich einer Einheit (Rechteck um die Punkte plus Rand, siehe drill.hit_area); Treffer außerhalb zählen nicht."""
-    return drillmod.hit_area([{"points": pts} for pts in point_lists])
+def area_for(*point_lists):
+    """Zielbereich einer Einheit nach den Einstellungen area_* (Rechteck um die Punkte plus Rand, siehe drill.hit_area); Treffer
+    außerhalb zählen nicht. None = aus oder keine Punkte (das ganze Bild zählt)."""
+    if not settings.get("area_enabled", True):
+        return None
+    return drillmod.hit_area([{"points": pts} for pts in point_lists],
+                             settings.get("area_margin", 25) / 100.0, settings.get("area_min_margin", 5) / 100.0)
 
 
 def _outside(area, nx, ny):
@@ -1137,7 +1164,7 @@ def api_start():
         started = time.time()
         sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
         frame = cam.get_frame()              # Bild genau zum Start dieser Einheit (Kopie)
-        session = {"id": sid, "started": started, "note": note, "targets": tl, "area": _area_of_points(*(t.points for t in tl))}
+        session = {"id": sid, "started": started, "note": note, "targets": tl, "area": area_for(*(t.points for t in tl))}
         hits.clear()
         test_hits.clear()
         _storage_error = None
@@ -1187,7 +1214,10 @@ def api_test_clear():
 def api_settings():
     b = json_body()
     values = {key: max(lo, min(hi, int(_num(b[key], key))))
-              for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)) if key in b}
+              for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000),
+                                  ("area_margin", 0, AREA_MARGIN_MAX), ("area_min_margin", 0, AREA_MIN_MARGIN_MAX)) if key in b}
+    if "area_enabled" in b:
+        values["area_enabled"] = _bool(b["area_enabled"], "area_enabled")
     settings.update(values)
     apply_detection()
     if not save_settings():
@@ -1305,7 +1335,7 @@ def api_sim_start():
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
         sid = storage.sim_create(time.time(), cfg)
-        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
+        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": area_for(geo.corners)}
         sim_result = None
         test_hits.clear()
         _storage_error = None
@@ -1452,7 +1482,8 @@ def api_drill_start():
         return jsonify(error=f"Audio nicht verfügbar ({type(e).__name__}) – Reaktionstraining nicht möglich."), 503
     exp_s = 0.0 if settings["auto_exposure"] else int(settings["exposure"]) / 10000
     fps = cam.fps
-    cfg.update(audio=bp.mode, audio_latency_ms=round(bp.latency * 1000, 1), audio_uncertainty_ms=round(bp.uncertainty_s * 1000),
+    area = area_for(*(z["points"] for z in zones))
+    cfg.update(area=list(area) if area else None, audio=bp.mode, audio_latency_ms=round(bp.latency * 1000, 1), audio_uncertainty_ms=round(bp.uncertainty_s * 1000),
                exposure_comp_ms=round(exp_s * 500, 1), frame_ms=round(1000 / fps) if fps else None)
     with lock:
         if session or sim or gm or dr:
@@ -1593,7 +1624,7 @@ def api_game_start():
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)
         gid = storage.game_create(time.time(), cfg)
-        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
+        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": area_for(geo.corners)}
         gm_result = None
         test_hits.clear()
         _storage_error = None

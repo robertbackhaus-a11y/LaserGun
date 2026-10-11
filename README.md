@@ -15,7 +15,7 @@ Das Programm wird im Tab *Training* oben ausgewählt (Reihenfolge in der Auswahl
 
 Alle Modi nutzen dieselbe Kamera und dieselbe Treffererkennung. Die Ergebnisse stehen im *Verlauf*.
 
-**Zielbereich:** In jedem Programm zählen nur Treffer innerhalb eines Zielbereichs: dem Rechteck um die Ziele (Freies Training), um die vier Eckmarken des Blatts (Distanzsimulation, Fangschuss) bzw. um die Zonen (Reaktion), jeweils mit 25 % Rand. Es ist im Kamerabild gestrichelt eingezeichnet. Treffer weiter außen, zum Beispiel Spiegelungen am Bildrand, werden nur als Testtreffer angezeigt und nicht gewertet. Ein Schuss, der weiter als der Rand neben der Scheibe landet, wird deshalb nicht als Fehlschuss gezählt.
+**Zielbereich:** In jedem Programm zählen nur Treffer innerhalb eines Zielbereichs: dem Rechteck um die Ziele (Freies Training), um die vier Eckmarken des Blatts (Distanzsimulation, Fangschuss) bzw. um die Zonen (Reaktion), jeweils mit 25 % Rand. Es ist im Kamerabild gestrichelt eingezeichnet. Treffer weiter außen, zum Beispiel Spiegelungen am Bildrand, werden nur als Testtreffer angezeigt und nicht gewertet. Ein Schuss, der weiter als der Rand neben der Scheibe landet, wird deshalb nicht als Fehlschuss gezählt. Rand und Ein/Aus sind einstellbar (siehe „Zielbereich einstellen“).
 
 ## Oberfläche
 
@@ -135,6 +135,18 @@ Programm **Reaktion (Zufalls-Startsignal)** – **nur im Programmfenster (Qt)**,
 **Messgenauigkeit:** Die Zeit ist eine anwendungsseitige Messung, keine kalibrierte. Gemessen wird vom Beginn des Startsignals bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat; beide Zeiten stammen von derselben monotonen Uhr. Nicht enthalten sind die Verzögerung von Kamera und Treiber (Puffer, Belichtung) und die des Lautsprechers (bei Bluetooth deutlich). Abgezogen wird die halbe Belichtungszeit (Sollwert) und ein einstellbarer Zeitausgleich. Die Auflösung ist durch den Bildabstand begrenzt (bei 30 fps ca. 33 ms). Mit `sounddevice` (PortAudio) wird der Ton-Zeitpunkt aus der Ausgabezeit des Audiogeräts abgeleitet, die Unsicherheit ist mit ca. ± 10 ms geschätzt; ohne `sounddevice` startet ein Systemplayer mit geschätzter Latenz (ca. ± 80 ms). Beide Werte sind Schätzungen und nicht gemessen. Für Vergleiche zwischen Serien am selben Aufbau ist die Messung brauchbar, für absolute Zeiten nicht ohne eigene Kalibrierung.
 
 Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
+
+## Zielbereich einstellen
+
+Der gestrichelte Rahmen im Kamerabild (Zielbereich) ist in allen vier Programmen einstellbar: im Programmfenster unter *Einstellungen › Zielbereich*, oder in `data/settings.json` (LaserGun vorher beenden):
+
+| Einstellung | Schlüssel | Standard | Bereich | Bedeutung |
+|---|---|---|---|---|
+| Zielbereich verwenden | `area_enabled` | `true` | `true`/`false` | `false`: das ganze Bild zählt, es gibt keinen Rahmen (wie vor 2.3.0) |
+| Rand | `area_margin` | `25` | 0–100 % | Abstand des Rahmens zum Rechteck um die Ziele, das Blatt bzw. die Zonen, in Prozent von dessen Breite und Höhe |
+| Mindestrand | `area_min_margin` | `5` | 0–50 % | Der Rand ist mindestens so groß, in Prozent des Bildes (hilft bei kleinen Zielen) |
+
+Das Rechteck liegt im Freien Training um alle markierten Ziele, in Distanzsimulation und Fangschuss um die vier Eckmarken des Blatts und im Reaktionstraining um die Zonen. Ein größerer Rand lässt mehr Schüsse neben dem Ziel als Fehlschuss zählen, lässt aber auch mehr Spiegelungen herein; `area_margin` 0 und `area_min_margin` 0 begrenzen genau auf die Zielgröße. Die Werte gelten ab dem nächsten Start eines Programms (eine laufende Einheit behält ihren Rahmen); ein Reaktionstraining speichert den verwendeten Bereich in seiner Konfiguration. Ungültige Werte in der Datei ersetzt LaserGun beim Start durch die Standardwerte und schreibt eine Warnung ins Protokoll.
 
 ## Empfindlichkeit einstellen
 

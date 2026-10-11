@@ -342,7 +342,8 @@ def draw_area(p, r, area):
 
 
 def area_of(*point_lists):
-    return core.drillmod.hit_area([{"points": pts} for pts in point_lists if len(pts) >= 3])
+    """Zielbereich nach den aktuellen Einstellungen (Zielbereich-Karte); None = aus oder keine Punkte."""
+    return core.area_for(*(pts for pts in point_lists if len(pts) >= 3))
 
 
 def draw_corners(p, r, corners):
@@ -1623,7 +1624,7 @@ class DrillMode:
                 ys = [y for _, y in z["points"]]
                 p.setFont(mono(11))
                 p.drawText(qpt(r, cx, min(ys)) + QPointF(-4, 16), cls)
-        draw_area(p, r, core.drillmod.hit_area(zones))              # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
+        draw_area(p, r, area_of(*(z["points"] for z in zones)))     # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
         if mode == "drillsetup" and self.cur:
             col = QColor(self.ZCOL[self.cls])
             p.setBrush(Qt.NoBrush)
@@ -2139,6 +2140,23 @@ class Main(QMainWindow):
         L.addWidget(lab("Ohne laufende Session werden Treffer als Test angezeigt – zum Einstellen."))
         L.addWidget(btn("Testtreffer löschen", lambda: post_ui("/api/test/clear")))
         v.addWidget(c)
+        # Zielbereich
+        c, L = card("Zielbereich")
+        L.addWidget(lab("Nur Treffer innerhalb des gestrichelten Rahmens zählen (Spiegelungen außerhalb werden nur angezeigt). "
+                        "Der Rahmen liegt um die Ziele, das Blatt bzw. die Zonen. Änderungen gelten ab dem nächsten Start."))
+        self.zb_on = QCheckBox("Zielbereich verwenden")
+        L.addWidget(self.zb_on)
+        self.zb_margin, self.zb_min = QSpinBox(), QSpinBox()
+        self.zb_margin.setRange(0, core.AREA_MARGIN_MAX)
+        self.zb_min.setRange(0, core.AREA_MIN_MARGIN_MAX)
+        for sp in (self.zb_margin, self.zb_min):
+            sp.setSuffix(" %")
+        L.addLayout(hrow(lab("Rand (Anteil der Größe)"), self.zb_margin, stretch=[1, 0]))
+        L.addLayout(hrow(lab("Mindestrand (Anteil des Bildes)"), self.zb_min, stretch=[1, 0]))
+        self.zb_on.toggled.connect(lambda on: post_ui("/api/settings", {"area_enabled": bool(on)}))
+        self.zb_margin.editingFinished.connect(lambda: post_ui("/api/settings", {"area_margin": self.zb_margin.value()}))
+        self.zb_min.editingFinished.connect(lambda: post_ui("/api/settings", {"area_min_margin": self.zb_min.value()}))
+        v.addWidget(c)
         # Kamera
         c, L = card("Kamera")
         self.cam_sel = QComboBox()
@@ -2433,6 +2451,11 @@ class Main(QMainWindow):
         s = st["settings"]
         for sl, key in ((self.thr, "threshold"), (self.area, "min_area"), (self.cd, "cooldown_ms")):
             sl.setValue(int(s[key]))
+        self.zb_on.blockSignals(True)
+        self.zb_on.setChecked(bool(s.get("area_enabled", True)))
+        self.zb_on.blockSignals(False)
+        self.zb_margin.setValue(int(s.get("area_margin", 25)))
+        self.zb_min.setValue(int(s.get("area_min_margin", 5)))
         self.auto.setChecked(bool(s["auto_exposure"]))
         self.exp.setValue(int(s["exposure"]))
         self.gain.setValue(int(s["gain"]))

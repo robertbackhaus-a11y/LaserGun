@@ -132,6 +132,9 @@
    ]
   },
   "settings": {
+   "area_enabled": true,
+   "area_margin": 25,
+   "area_min_margin": 5,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -796,6 +799,9 @@
   },
   "session": null,
   "settings": {
+   "area_enabled": true,
+   "area_margin": 25,
+   "area_min_margin": 5,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -1481,6 +1487,9 @@
   },
   "session": null,
   "settings": {
+   "area_enabled": true,
+   "area_margin": 25,
+   "area_min_margin": 5,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -1611,6 +1620,9 @@
   },
   "session": null,
   "settings": {
+   "area_enabled": true,
+   "area_margin": 25,
+   "area_min_margin": 5,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -1707,6 +1719,9 @@
   },
   "session": null,
   "settings": {
+   "area_enabled": true,
+   "area_margin": 25,
+   "area_min_margin": 5,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
@@ -2505,6 +2520,9 @@
   },
   "session": null,
   "settings": {
+   "area_enabled": true,
+   "area_margin": 25,
+   "area_min_margin": 5,
    "auto_exposure": true,
    "camera_height": 720,
    "camera_index": 0,
