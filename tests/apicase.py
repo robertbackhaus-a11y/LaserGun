@@ -20,6 +20,7 @@ def reset_app_state():
         app.gm_result = None
         app.hits.clear()
         app.test_hits.clear()
+        app._seq = 0
     app.settings.clear()
     app.settings.update(app.DEFAULTS)
     app.EXPO.update(msg="", ok=None, ts=0)

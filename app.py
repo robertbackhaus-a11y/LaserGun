@@ -159,9 +159,10 @@ def gm_pub(s):
     return {k: s.get(k) for k in ("id", "x", "y", "zone", "points", "label", "dx", "dy", "peak")}
 
 
-def gm_stats():
-    st = wild.series_stats(gm["shots"])
-    st["mpi_norm"] = gm["geo"].mpi_norm(st)
+def gm_stats(g=None):
+    g = gm if g is None else g
+    st = wild.series_stats(g["shots"])
+    st["mpi_norm"] = g["geo"].mpi_norm(st)
     return st
 
 
@@ -176,11 +177,12 @@ def gm_close(complete):
     gm = None
 
 
-def gm_public():
-    if not gm:
+def gm_public(g=None):
+    g = gm if g is None else g
+    if not g:
         return None
-    return {"id": gm["id"], "cfg": gm["cfg"], "geom": gm["geom"], "stats": gm_stats(),
-            "shots": [gm_pub(s) for s in gm["shots"]]}
+    return {"id": g["id"], "cfg": g["cfg"], "geom": g["geom"], "stats": gm_stats(g),
+            "shots": [gm_pub(s) for s in g["shots"]]}
 
 
 def sim_stats(shots, c):
@@ -418,7 +420,21 @@ def role():
     return "viewer"
 
 
+_LAN_CACHE = {"t": 0.0, "port": None, "urls": []}
+LAN_CACHE_S = 5.0                            # Rechnername/Adressen ändern sich selten; /api/state fragt alle 120 ms
+
+
 def lan_urls():
+    c = _LAN_CACHE
+    now = time.monotonic()
+    if c["port"] == BIND["port"] and now - c["t"] < LAN_CACHE_S:
+        return list(c["urls"])
+    urls = _lan_urls()
+    c.update(t=now, port=BIND["port"], urls=urls)
+    return list(urls)
+
+
+def _lan_urls():
     ips = set()
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -547,20 +563,35 @@ def api_restart():
     return jsonify(ok=True)
 
 
-def session_public():
-    if not session:
+def session_public(sess=None):
+    sess = session if sess is None else sess
+    if not sess:
         return None
-    return {"id": session["id"], "started": session["started"], "note": session["note"],
-            "targets": [t.to_dict() for t in session["targets"]]}
+    return {"id": sess["id"], "started": sess["started"], "note": sess["note"],
+            "targets": [t.to_dict() for t in sess["targets"]]}
 
 
-def sim_public():
-    if not sim:
+def sim_public(s=None):
+    s = sim if s is None else s
+    if not s:
         return None
-    st = sim_stats(sim["shots"], sim["cfg"])
-    st["mpi_norm"] = mpi_norm(sim["geo"], st)
-    return {"id": sim["id"], "cfg": sim["cfg"], "geom": sim["geom"], "stats": st,
-            "shots": [sim_pub(s) for s in sim["shots"]]}
+    st = sim_stats(s["shots"], s["cfg"])
+    st["mpi_norm"] = mpi_norm(s["geo"], st)
+    return {"id": s["id"], "cfg": s["cfg"], "geom": s["geom"], "stats": st,
+            "shots": [sim_pub(x) for x in s["shots"]]}
+
+
+def _state_snapshot():
+    """Konsistente Momentaufnahme des Trainingszustands. Nur mit gehaltenem lock aufrufen.
+
+    Kopiert ausschließlich Listen und Verweise (Schüsse, Treffer, Konfiguration und Ergebnisse werden nach dem Anlegen
+    nie verändert); Berechnung und JSON-Aufbau erfolgen danach außerhalb des Locks."""
+    def series(x):
+        return None if not x else {"id": x["id"], "cfg": x["cfg"], "geo": x["geo"], "geom": x["geom"],
+                                   "shots": list(x["shots"])}
+    return {"session": None if not session else {**session, "targets": list(session["targets"])},
+            "hits": list(hits), "test_hits": list(test_hits),
+            "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result}
 
 
 def pub(h):
@@ -602,17 +633,19 @@ def video():
 @app.get("/api/state")
 def api_state():
     with lock:
-        return jsonify(session=session_public(),
-                       hits=[pub(h) for h in hits],
-                       test_hits=[pub(h) for h in test_hits],
-                       sim=sim_public(), sim_result=sim_result, game=gm_public(), game_result=gm_result,
-                       game_style=wild.style_norm(settings.get("game_style")),
-                       camera=cam.status(), settings=settings_public(), uvc=camctl.tool()[0],
-                       access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
-                       net=net_public() if is_local() else None,
-                       camctl={"ok": camctl.tool()[0], "name": camctl.tool()[1], "hint": camctl.tool()[2],
-                               "platform": camctl.PLATFORM},
-                       expo=EXPO)
+        snap = _state_snapshot()             # nur kopieren; alles Weitere läuft außerhalb des Locks
+    tool = camctl.tool()
+    return jsonify(session=session_public(snap["session"]),
+                   hits=[pub(h) for h in snap["hits"]],
+                   test_hits=[pub(h) for h in snap["test_hits"]],
+                   sim=sim_public(snap["sim"]), sim_result=snap["sim_result"],
+                   game=gm_public(snap["gm"]), game_result=snap["gm_result"],
+                   game_style=wild.style_norm(settings.get("game_style")),
+                   camera=cam.status(), settings=settings_public(), uvc=tool[0],
+                   access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
+                   net=net_public() if is_local() else None,
+                   camctl={"ok": tool[0], "name": tool[1], "hint": tool[2], "platform": camctl.PLATFORM},
+                   expo=EXPO)
 
 
 @app.post("/api/fit")
@@ -625,6 +658,17 @@ def api_fit():
 def api_last_targets():
     fw, fh = cam.size
     return jsonify([Target.from_dict(d, fw, fh).to_dict() for d in storage.last_targets()])
+
+
+def _save_snapshot(sid, frame):
+    """Kamerabild der Session ablegen; ein Fehler dabei darf den Start nicht verhindern."""
+    if frame is None:
+        return
+    try:
+        if not cv2.imwrite(str(SNAP / f"{sid}.jpg"), frame):
+            log.error("Schnappschuss der Session %s konnte nicht geschrieben werden", sid)
+    except Exception:  # noqa: BLE001
+        log.exception("Schnappschuss der Session %s konnte nicht geschrieben werden", sid)
 
 
 @app.post("/api/session/start")
@@ -641,12 +685,11 @@ def api_start():
         note = (body.get("note") or "").strip()[:200]
         started = time.time()
         sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
-        frame = cam.get_frame()
-        if frame is not None:
-            cv2.imwrite(str(SNAP / f"{sid}.jpg"), frame)
+        frame = cam.get_frame()              # Bild genau zum Start dieser Einheit (Kopie)
         session = {"id": sid, "started": started, "note": note, "targets": tl}
         hits.clear()
         test_hits.clear()
+    _save_snapshot(sid, frame)               # JPEG-Kodierung und Schreiben außerhalb des Locks
     return jsonify(ok=True, id=sid)
 
 
@@ -827,7 +870,9 @@ def api_sim_series_one(sid):
 
 @app.delete("/api/sim/series/<int:sid>")
 def api_sim_series_delete(sid):
-    if sim and sim["id"] == sid:
+    with lock:
+        running = bool(sim and sim["id"] == sid)
+    if running:
         return jsonify(error="Serie läuft noch."), 409
     storage.sim_delete(sid)
     return jsonify(ok=True)
@@ -939,7 +984,9 @@ def api_game_series():
 
 @app.delete("/api/game/series/<int:gid>")
 def api_game_series_delete(gid):
-    if gm and gm["id"] == gid:
+    with lock:
+        running = bool(gm and gm["id"] == gid)
+    if running:
         return jsonify(error="Serie läuft noch."), 409
     storage.game_delete(gid)
     return jsonify(ok=True)
@@ -973,7 +1020,9 @@ def api_session(sid):
 
 @app.delete("/api/sessions/<int:sid>")
 def api_session_delete(sid):
-    if session and session["id"] == sid:
+    with lock:
+        running = bool(session and session["id"] == sid)
+    if running:
         return jsonify(error="Session läuft noch."), 409
     storage.delete_session(sid)
     (SNAP / f"{sid}.jpg").unlink(missing_ok=True)
