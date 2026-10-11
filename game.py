@@ -374,7 +374,7 @@ def style_norm(d):
     try:
         out["line_w"] = round(max(0.1, min(3.0, float(d.get("line_w", STYLE["line_w"])))), 2)
         out["ov_w"] = int(max(1, min(10, int(d.get("ov_w", STYLE["ov_w"])))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pass
     return out
 

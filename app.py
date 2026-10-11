@@ -17,16 +17,20 @@ import platform
 import math
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import cv2
+import numpy as np
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file
 from flask import session as fsession
+from werkzeug.exceptions import HTTPException
 
 import circles
 import game as wild
@@ -66,23 +70,6 @@ DEFAULTS = {
 }
 
 
-def load_settings():
-    s = dict(DEFAULTS)
-    if SETTINGS_FILE.exists():
-        try:
-            s.update(json.loads(SETTINGS_FILE.read_text()))
-        except Exception:  # noqa: BLE001
-            pass
-    return s
-
-
-def save_settings():
-    SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
-
-
-settings = load_settings()
-storage.init()
-
 # --- Protokoll (data/lasergun.log, rotierend) – für Diagnose von Kamera-/Startproblemen ---
 LOG_FILE = DATA / "lasergun.log"
 _fh = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
@@ -90,6 +77,104 @@ _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(mess
 logging.getLogger("lasergun").addHandler(_fh)
 logging.getLogger("lasergun").setLevel(logging.INFO)
 log = logging.getLogger("lasergun.app")
+
+
+# --- Einstellungen (data/settings.json) ---------------------------------------------------------------------
+# Schreiben: temporäre Datei im selben Ordner → flush/fsync → os.replace (atomar); der vorherige gültige Stand bleibt
+# als settings.json.bak erhalten. Lesen: eine beschädigte Datei wird nie stillschweigend durch Standardwerte ersetzt –
+# sie wird protokolliert, als settings.json.corrupt-<Zeit> gesichert und, falls möglich, aus der .bak wiederhergestellt.
+_settings_lock = threading.RLock()
+
+
+def _read_settings_file(path):
+    """(dict, None) bei Erfolg, sonst (None, Fehlertext). utf-8-sig toleriert ein BOM (z. B. von Notepad)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:             # JSONDecodeError und UnicodeDecodeError sind ValueError
+        return None, f"{type(e).__name__}: {e}"
+    if not isinstance(data, dict):
+        return None, f"JSON-Objekt erwartet, gefunden: {type(data).__name__}"
+    return data, None
+
+
+def _preserve_corrupt(path):
+    kept = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        shutil.copy2(path, kept)
+        return kept
+    except OSError:
+        log.exception("Beschädigte Einstellungsdatei konnte nicht gesichert werden")
+        return None
+
+
+def load_settings(path=None):
+    path = Path(SETTINGS_FILE if path is None else path)
+    s = dict(DEFAULTS)
+    if not path.exists():
+        return s
+    data, err = _read_settings_file(path)
+    if data is None:
+        kept = _preserve_corrupt(path)
+        log.error("Einstellungsdatei %s ist nicht lesbar (%s); Kopie: %s", path, err, kept)
+        bak = path.with_name(path.name + ".bak")
+        if bak.exists():
+            data, err2 = _read_settings_file(bak)
+            if data is not None:
+                log.warning("Einstellungen aus der Sicherung %s wiederhergestellt", bak)
+            else:
+                log.error("Auch die Sicherung %s ist nicht lesbar (%s)", bak, err2)
+        if data is None:
+            log.error("Es werden Standardwerte verwendet (Passwort, Kalibrierung und Kameraauswahl müssen neu gesetzt werden)")
+            return s
+    s.update(data)
+    return s
+
+
+def _replace_file(src, dst):
+    """os.replace mit kurzen Wiederholungen: Unter Windows blockieren Virenscanner/Editoren das Ziel manchmal kurz."""
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
+def save_settings():
+    """settings.json atomar schreiben. True = gespeichert, False = Fehler (protokolliert, alte Datei unverändert)."""
+    with _settings_lock:
+        path = Path(SETTINGS_FILE)
+        tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+        try:
+            data = json.dumps(dict(settings), indent=2)         # Kopie: andere Threads dürfen weiter ändern
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if path.exists() and _read_settings_file(path)[0] is not None:       # nur gültigen Stand sichern
+                bak_tmp = tmp.with_name(tmp.name + ".bak")
+                shutil.copyfile(path, bak_tmp)
+                _replace_file(bak_tmp, path.with_name(path.name + ".bak"))
+            _replace_file(tmp, path)
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("Einstellungen konnten nicht gespeichert werden (%s)", path)
+            for leftover in (tmp, tmp.with_name(tmp.name + ".bak")):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return False
+
+
+def _save_failed():
+    return jsonify(error="Einstellungen konnten nicht gespeichert werden (siehe Protokoll)."), 500
+
+
+settings = load_settings()
+storage.init()
 
 lock = threading.Lock()
 session = None   # {"id", "started", "note", "targets": [Target]}
@@ -157,9 +242,10 @@ def gm_pub(s):
     return {k: s.get(k) for k in ("id", "x", "y", "zone", "points", "label", "dx", "dy", "peak")}
 
 
-def gm_stats():
-    st = wild.series_stats(gm["shots"])
-    st["mpi_norm"] = gm["geo"].mpi_norm(st)
+def gm_stats(g=None):
+    g = gm if g is None else g
+    st = wild.series_stats(g["shots"])
+    st["mpi_norm"] = g["geo"].mpi_norm(st)
     return st
 
 
@@ -174,11 +260,12 @@ def gm_close(complete):
     gm = None
 
 
-def gm_public():
-    if not gm:
+def gm_public(g=None):
+    g = gm if g is None else g
+    if not g:
         return None
-    return {"id": gm["id"], "cfg": gm["cfg"], "geom": gm["geom"], "stats": gm_stats(),
-            "shots": [gm_pub(s) for s in gm["shots"]]}
+    return {"id": g["id"], "cfg": g["cfg"], "geom": g["geom"], "stats": gm_stats(g),
+            "shots": [gm_pub(s) for s in g["shots"]]}
 
 
 def sim_stats(shots, c):
@@ -211,16 +298,19 @@ def sim_pub(s):
 
 def sim_cfg(b):
     """Serien-Konfiguration aus Request + Settings."""
-    real = float(b.get("real", settings["sim_real"]))
-    simd = float(b.get("sim", settings["sim_sim"]))
+    real = _distance(b.get("real", settings["sim_real"]), "real")
+    simd = _distance(b.get("sim", settings["sim_sim"]), "sim")
     if simd <= real:
         raise ValueError("Simulierte Distanz muss größer als die reale sein.")
-    stage = circles.clamp_stage(b.get("stage", 0))
-    cal_on = bool(b.get("cal_on", settings["sim_cal_on"]))
-    caliber = max(4.0, min(12.0, float(b.get("caliber", settings["sim_caliber"]))))
+    stage = circles.clamp_stage(_int(b.get("stage", 0), "stage"))
+    cal_on = _bool(b.get("cal_on", settings["sim_cal_on"]), "cal_on")
+    caliber = max(4.0, min(12.0, _num(b.get("caliber", settings["sim_caliber"]), "caliber")))
+    hand = b.get("hand", settings["sim_hand"])
+    if hand not in ("L", "R"):
+        raise ApiError(400, "hand: 'L' oder 'R' erwartet.")
     return {"real": real, "sim": simd, "stage": stage, "cal_on": cal_on, "caliber": caliber,
-            "hand": "L" if b.get("hand", settings["sim_hand"]) == "L" else "R",
-            "n": max(5, min(100, int(b.get("n", settings["sim_n"])))),
+            "hand": hand,
+            "n": max(5, min(100, int(_num(b.get("n", settings["sim_n"]), "n")))),
             "d_sim": circles.STAGES[stage], "d_real": round(circles.d_real(stage, real, simd), 2),
             "r_eff": circles.r_eff(stage, real, simd, caliber, cal_on)}
 
@@ -289,9 +379,236 @@ app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
 # --- Netzwerkzugriff -----------------------------------------------------------
 def is_local():
     try:
-        return ipaddress.ip_address((request.remote_addr or "").split("%")[0]).is_loopback
+        ip = ipaddress.ip_address((request.remote_addr or "").split("%")[0])
     except ValueError:
         return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip       # ::ffff:127.0.0.1 (Dual-Stack) gilt als lokal
+    return ip.is_loopback
+
+
+# --- Browser-Schutz (SEC-01) ---------------------------------------------------------
+# Schützt die Schreib-API vor fremden Webseiten im Browser des Nutzers (Cross-Site-Anfragen) und vor DNS-Rebinding.
+# Die Qt-Oberfläche (Flask-Testclient), run.py (urllib) und Werkzeuge wie curl senden keinen Origin-Header und
+# bleiben unberührt. Erlaubte Host-Namen: localhost, IP-Adressen, Rechnername (auch .local) und die Liste in der
+# Umgebungsvariablen LASERGUN_ALLOWED_HOSTS (kommagetrennt, z. B. für einen DNS-Namen im Heimnetz).
+STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
+DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+class ApiError(Exception):
+    """Fehler mit HTTP-Status; wird als {"error": "..."} ausgeliefert."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+def _split_authority(value):
+    """(Hostname klein, Port|None) aus 'host[:port]'; None bei ungültiger Angabe."""
+    if not value or any(ch in value for ch in "@/\\ \t\r\n"):
+        return None
+    try:
+        parts = urlsplit("//" + value)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    return host.rstrip(".").lower(), port
+
+
+def _own_host_names():
+    names = set()
+    try:
+        own = socket.gethostname().strip().lower()
+    except OSError:
+        own = ""
+    if own:
+        names.update((own, own + ".local"))
+    extra = os.environ.get("LASERGUN_ALLOWED_HOSTS", "")
+    names.update(x.strip().lower().rstrip(".") for x in extra.split(",") if x.strip())
+    return names
+
+
+def _host_allowed(host):
+    if host == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)                    # IP-Adressen können nicht per DNS umgebogen werden
+        return True
+    except ValueError:
+        return host in _own_host_names()
+
+
+def _deny(status, message):
+    if request.path.startswith("/api/") or request.method not in ("GET", "HEAD"):
+        return jsonify(error=message), status
+    return Response(message, status, mimetype="text/plain; charset=utf-8")
+
+
+def _browser_guard():
+    """None = zulässig, sonst Fehlerantwort."""
+    auth = _split_authority(request.host)
+    if auth is None:
+        return _deny(400, "Ungültiger Host-Header.")
+    host, port = auth
+    if not _host_allowed(host) or (port is not None and port != BIND["port"]):
+        return _deny(403, "Host nicht erlaubt (weitere Namen: Umgebungsvariable LASERGUN_ALLOWED_HOSTS).")
+    if request.method not in STATE_CHANGING:
+        return None
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return _deny(403, "Anfrage von fremder Webseite abgelehnt.")
+    origin = request.headers.get("Origin")
+    if origin is not None:                            # Browser senden Origin bei jeder schreibenden Anfrage
+        try:
+            o = urlsplit(origin)
+            o_host, o_port = (o.hostname or "").rstrip(".").lower(), o.port
+        except ValueError:
+            return _deny(403, "Ungültiger Origin-Header.")
+        scheme = o.scheme if o.scheme in DEFAULT_PORT else None
+        if (scheme is None or o_host != host
+                or (o_port or DEFAULT_PORT[scheme]) != (port or DEFAULT_PORT[scheme])):
+            return _deny(403, "Anfrage von fremdem Origin abgelehnt.")
+    if request.content_length or request.headers.get("Transfer-Encoding"):
+        wanted = "application/x-www-form-urlencoded" if request.path == "/login" else "application/json"
+        if request.mimetype != wanted:
+            return _deny(415, f"Content-Type {wanted} erforderlich.")
+    return None
+
+
+MAX_BODY_BYTES = 1_000_000
+app.config["MAX_CONTENT_LENGTH"] = MAX_BODY_BYTES        # größere Anfragen: 413
+
+
+def _reject_constant(name):
+    raise ValueError(f"nicht endliche Zahl {name}")
+
+
+def _finite_float(text):
+    v = float(text)
+    if not math.isfinite(v):
+        raise ValueError("nicht endliche Zahl")
+    return v
+
+
+def json_body():
+    """Erwartet einen JSON-Objekt-Body mit Content-Type application/json (ohne NaN/Infinity)."""
+    if request.mimetype != "application/json":
+        raise ApiError(415, "Content-Type application/json erforderlich.")
+    try:
+        data = json.loads(request.get_data(as_text=True), parse_constant=_reject_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError) as e:             # JSONDecodeError ist ein ValueError
+        raise ApiError(400, f"Ungültiges JSON: {e}")
+    if not isinstance(data, dict):
+        raise ApiError(400, "Ungültiges JSON: ein Objekt wird erwartet.")
+    return data
+
+
+# --- Eingabevalidierung (API-02) -----------------------------------------------------
+# Prüft nur eindeutig falsche Eingaben und antwortet mit 400 (ApiError). Vorhandene Begrenzungen (z. B. Schusszahl,
+# Kaliber, Schwellen) bleiben wie in 2.0.1 bestehende Klemmungen; sonst wird nichts stillschweigend korrigiert.
+MAX_DISTANCE_M = 1000.0
+COORD_EPS = 1e-6                                           # Rundungstoleranz für normierte Koordinaten 0..1
+MIN_SHAPE_AREA_PX = 4.0                                    # Fläche, unter der Zielpolygone als entartet gelten
+
+
+def _num(v, name):
+    """Endliche Zahl (int/float oder Zahlentext) → float; sonst ApiError 400. Wahrheitswerte sind keine Zahlen."""
+    if isinstance(v, bool) or v is None or not isinstance(v, (int, float, str)):
+        raise ApiError(400, f"{name}: Zahl erwartet.")
+    try:
+        x = float(v.strip() if isinstance(v, str) else v)
+    except (ValueError, OverflowError):
+        raise ApiError(400, f"{name}: Zahl erwartet.")
+    if not math.isfinite(x):
+        raise ApiError(400, f"{name}: endliche Zahl erwartet.")
+    return x
+
+
+def _int(v, name, lo=None, hi=None):
+    x = _num(v, name)
+    if x != int(x):
+        raise ApiError(400, f"{name}: ganze Zahl erwartet.")
+    x = int(x)
+    if (lo is not None and x < lo) or (hi is not None and x > hi):
+        raise ApiError(400, f"{name}: Wert zwischen {lo} und {hi} erwartet.")
+    return x
+
+
+def _bool(v, name):
+    if not isinstance(v, bool):
+        raise ApiError(400, f"{name}: true oder false erwartet.")
+    return v
+
+
+def _text(v, name, maxlen):
+    if v is None:
+        return ""
+    if not isinstance(v, str):
+        raise ApiError(400, f"{name}: Text erwartet.")
+    if len(v) > maxlen:
+        raise ApiError(400, f"{name}: höchstens {maxlen} Zeichen.")
+    return v
+
+
+def _pairs(v, name, max_n):
+    """Liste von [x, y]-Paaren mit normierten Koordinaten (0..1) → Liste von Float-Listen."""
+    if not isinstance(v, (list, tuple)):
+        raise ApiError(400, f"{name}: Liste von [x, y]-Paaren erwartet.")
+    if len(v) > max_n:
+        raise ApiError(400, f"{name}: höchstens {max_n} Punkte.")
+    out = []
+    for i, pt in enumerate(v):
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ApiError(400, f"{name}[{i}]: [x, y] erwartet.")
+        x, y = _num(pt[0], f"{name}[{i}].x"), _num(pt[1], f"{name}[{i}].y")
+        if not (-COORD_EPS <= x <= 1 + COORD_EPS and -COORD_EPS <= y <= 1 + COORD_EPS):
+            raise ApiError(400, f"{name}[{i}]: Koordinaten müssen zwischen 0 und 1 liegen.")
+        out.append([x, y])
+    return out
+
+
+def _corners(v):
+    """Eckpunkte der Kalibrierung. Fehlend/leer bleibt leer (die Geometrie meldet dann „Genau 4 Eckpunkte nötig.“)."""
+    return _pairs(v or [], "corners", 8)
+
+
+def _query_num(name, default):
+    raw = request.args.get(name)
+    return _num(default if raw is None else raw, name)
+
+
+def _distance(v, name):
+    x = _num(v, name)
+    if not 0 < x <= MAX_DISTANCE_M:
+        raise ValueError(f"{name}: Distanz zwischen 0 und {MAX_DISTANCE_M:g} m erwartet.")
+    return x
+
+
+def _target_from_json(d, fw, fh, name="Ziel"):
+    """Target aus einem JSON-Objekt. ApiError 400 bei unzulässigen Werten oder entarteter Geometrie.
+    Weniger als 3 Punkte ergeben wie in 2.0.1 ein Target ohne Wirkung (valid == False)."""
+    if not isinstance(d, dict):
+        raise ApiError(400, f"{name}: Objekt erwartet.")
+    kind = d.get("kind", "zone")
+    if kind not in ("ring", "zone"):
+        raise ApiError(400, f"{name}.kind: 'ring' oder 'zone' erwartet.")
+    pts = _pairs(d.get("points", []), f"{name}.points", 500)
+    outer = _int(d.get("outer", 1), f"{name}.outer")
+    label = _text(d.get("name", ""), f"{name}.name", 100)
+    if len(pts) >= 3:
+        area = abs(float(cv2.contourArea(np.float32([[x * fw, y * fh] for x, y in pts]))))
+        if area < MIN_SHAPE_AREA_PX:
+            raise ApiError(400, f"{name}: Die Punkte liegen auf einer Linie oder zu eng beieinander.")
+    try:
+        t = Target(kind, pts, fw, fh, outer, label)
+    except (cv2.error, ValueError) as e:
+        raise ApiError(400, f"{name}: Die Punkte ergeben keine gültige Form ({type(e).__name__}).")
+    if t.ellipse is not None:
+        cx, cy, a, b, ang = t.ellipse
+        if not all(math.isfinite(v) for v in (cx, cy, a, b, ang)) or min(a, b) < 0.5:
+            raise ApiError(400, f"{name}: Die Punkte ergeben keine gültige Ellipse.")
+    return t
 
 
 def _pw_hash(pw, salt=None):
@@ -314,7 +631,21 @@ def role():
     return "viewer"
 
 
+_LAN_CACHE = {"t": 0.0, "port": None, "urls": []}
+LAN_CACHE_S = 5.0                            # Rechnername/Adressen ändern sich selten; /api/state fragt alle 120 ms
+
+
 def lan_urls():
+    c = _LAN_CACHE
+    now = time.monotonic()
+    if c["port"] == BIND["port"] and now - c["t"] < LAN_CACHE_S:
+        return list(c["urls"])
+    urls = _lan_urls()
+    c.update(t=now, port=BIND["port"], urls=urls)
+    return list(urls)
+
+
+def _lan_urls():
     ips = set()
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -346,8 +677,23 @@ def settings_public():
     return {k: v for k, v in settings.items() if k not in ("net_pw",)}
 
 
+@app.errorhandler(ApiError)
+def _api_error(e):
+    return jsonify(error=e.message), e.status
+
+
+@app.errorhandler(HTTPException)
+def _http_error(e):
+    if request.path.startswith("/api/"):
+        return jsonify(error=e.description or e.name), e.code
+    return e
+
+
 @app.before_request
 def guard():
+    denied = _browser_guard()
+    if denied is not None:
+        return denied
     if is_local():
         return None
     if not settings.get("net_enabled"):
@@ -393,17 +739,20 @@ def license_page():
 
 @app.post("/api/net")
 def api_net():
-    b = request.get_json(force=True)
-    if "enabled" in b:
-        settings["net_enabled"] = bool(b["enabled"])
-    if b.get("clear_pw"):
+    b = json_body()
+    enabled = _bool(b["enabled"], "enabled") if "enabled" in b else None
+    clear_pw = _bool(b["clear_pw"], "clear_pw") if "clear_pw" in b else False
+    pw = _text(b.get("password"), "password", 256) if not clear_pw else ""
+    if pw and len(pw) < 4:
+        return jsonify(error="Passwort mindestens 4 Zeichen."), 400
+    if enabled is not None:
+        settings["net_enabled"] = enabled
+    if clear_pw:
         settings["net_pw"] = None
-    elif b.get("password"):
-        pw = str(b["password"])
-        if len(pw) < 4:
-            return jsonify(error="Passwort mindestens 4 Zeichen."), 400
+    elif pw:
         settings["net_pw"] = _pw_hash(pw)
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     return jsonify(ok=True, net=net_public())
 
 
@@ -428,20 +777,35 @@ def api_restart():
     return jsonify(ok=True)
 
 
-def session_public():
-    if not session:
+def session_public(sess=None):
+    sess = session if sess is None else sess
+    if not sess:
         return None
-    return {"id": session["id"], "started": session["started"], "note": session["note"],
-            "targets": [t.to_dict() for t in session["targets"]]}
+    return {"id": sess["id"], "started": sess["started"], "note": sess["note"],
+            "targets": [t.to_dict() for t in sess["targets"]]}
 
 
-def sim_public():
-    if not sim:
+def sim_public(s=None):
+    s = sim if s is None else s
+    if not s:
         return None
-    st = sim_stats(sim["shots"], sim["cfg"])
-    st["mpi_norm"] = mpi_norm(sim["geo"], st)
-    return {"id": sim["id"], "cfg": sim["cfg"], "geom": sim["geom"], "stats": st,
-            "shots": [sim_pub(s) for s in sim["shots"]]}
+    st = sim_stats(s["shots"], s["cfg"])
+    st["mpi_norm"] = mpi_norm(s["geo"], st)
+    return {"id": s["id"], "cfg": s["cfg"], "geom": s["geom"], "stats": st,
+            "shots": [sim_pub(x) for x in s["shots"]]}
+
+
+def _state_snapshot():
+    """Konsistente Momentaufnahme des Trainingszustands. Nur mit gehaltenem lock aufrufen.
+
+    Kopiert ausschließlich Listen und Verweise (Schüsse, Treffer, Konfiguration und Ergebnisse werden nach dem Anlegen
+    nie verändert); Berechnung und JSON-Aufbau erfolgen danach außerhalb des Locks."""
+    def series(x):
+        return None if not x else {"id": x["id"], "cfg": x["cfg"], "geo": x["geo"], "geom": x["geom"],
+                                   "shots": list(x["shots"])}
+    return {"session": None if not session else {**session, "targets": list(session["targets"])},
+            "hits": list(hits), "test_hits": list(test_hits),
+            "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result}
 
 
 def pub(h):
@@ -483,23 +847,25 @@ def video():
 @app.get("/api/state")
 def api_state():
     with lock:
-        return jsonify(session=session_public(),
-                       hits=[pub(h) for h in hits],
-                       test_hits=[pub(h) for h in test_hits],
-                       sim=sim_public(), sim_result=sim_result, game=gm_public(), game_result=gm_result,
-                       game_style=wild.style_norm(settings.get("game_style")),
-                       camera=cam.status(), settings=settings_public(), uvc=camctl.tool()[0],
-                       access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
-                       net=net_public() if is_local() else None,
-                       camctl={"ok": camctl.tool()[0], "name": camctl.tool()[1], "hint": camctl.tool()[2],
-                               "platform": camctl.PLATFORM},
-                       expo=EXPO)
+        snap = _state_snapshot()             # nur kopieren; alles Weitere läuft außerhalb des Locks
+    tool = camctl.tool()
+    return jsonify(session=session_public(snap["session"]),
+                   hits=[pub(h) for h in snap["hits"]],
+                   test_hits=[pub(h) for h in snap["test_hits"]],
+                   sim=sim_public(snap["sim"]), sim_result=snap["sim_result"],
+                   game=gm_public(snap["gm"]), game_result=snap["gm_result"],
+                   game_style=wild.style_norm(settings.get("game_style")),
+                   camera=cam.status(), settings=settings_public(), uvc=tool[0],
+                   access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
+                   net=net_public() if is_local() else None,
+                   camctl={"ok": tool[0], "name": tool[1], "hint": tool[2], "platform": camctl.PLATFORM},
+                   expo=EXPO)
 
 
 @app.post("/api/fit")
 def api_fit():
     fw, fh = cam.size
-    return jsonify(Target.from_dict(request.get_json(force=True), fw, fh).to_dict())
+    return jsonify(_target_from_json(json_body(), fw, fh).to_dict())
 
 
 @app.get("/api/targets/last")
@@ -508,26 +874,42 @@ def api_last_targets():
     return jsonify([Target.from_dict(d, fw, fh).to_dict() for d in storage.last_targets()])
 
 
+def _save_snapshot(sid, frame):
+    """Kamerabild der Session ablegen; ein Fehler dabei darf den Start nicht verhindern."""
+    if frame is None:
+        return
+    try:
+        if not cv2.imwrite(str(SNAP / f"{sid}.jpg"), frame):
+            log.error("Schnappschuss der Session %s konnte nicht geschrieben werden", sid)
+    except Exception:  # noqa: BLE001
+        log.exception("Schnappschuss der Session %s konnte nicht geschrieben werden", sid)
+
+
 @app.post("/api/session/start")
 def api_start():
     global session
-    body = request.get_json(force=True)
+    body = json_body()
     fw, fh = cam.size
-    tl = [t for t in (Target.from_dict(d, fw, fh) for d in body.get("targets", [])) if t.valid]
+    raw_targets = body.get("targets", [])
+    if not isinstance(raw_targets, list) or len(raw_targets) > 50:
+        raise ApiError(400, "targets: Liste mit höchstens 50 Zielen erwartet.")
+    tl = [t for t in (_target_from_json(d, fw, fh, f"Ziel {i + 1}") for i, d in enumerate(raw_targets)) if t.valid]
+    note = body.get("note")
+    if note is not None and not isinstance(note, str):
+        raise ApiError(400, "note: Text erwartet.")
     if not tl:
         return jsonify(error="Kein gültiges Ziel (mind. 3 Punkte)."), 400
     with lock:
         if session or sim or gm:
             return jsonify(error="Session/Serie läuft bereits."), 409
-        note = (body.get("note") or "").strip()[:200]
+        note = (note or "").strip()[:200]
         started = time.time()
         sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
-        frame = cam.get_frame()
-        if frame is not None:
-            cv2.imwrite(str(SNAP / f"{sid}.jpg"), frame)
+        frame = cam.get_frame()              # Bild genau zum Start dieser Einheit (Kopie)
         session = {"id": sid, "started": started, "note": note, "targets": tl}
         hits.clear()
         test_hits.clear()
+    _save_snapshot(sid, frame)               # JPEG-Kodierung und Schreiben außerhalb des Locks
     return jsonify(ok=True, id=sid)
 
 
@@ -568,12 +950,13 @@ def api_test_clear():
 
 @app.post("/api/settings")
 def api_settings():
-    b = request.get_json(force=True)
-    for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)):
-        if key in b:
-            settings[key] = max(lo, min(hi, int(b[key])))
+    b = json_body()
+    values = {key: max(lo, min(hi, int(_num(b[key], key))))
+              for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)) if key in b}
+    settings.update(values)
     apply_detection()
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     return jsonify(ok=True, settings=settings_public())
 
 
@@ -584,13 +967,16 @@ def api_cameras():
 
 @app.post("/api/camera")
 def api_camera():
-    b = request.get_json(force=True)
-    idx = int(b.get("index", settings["camera_index"]))
+    b = json_body()
+    idx = _int(b.get("index", settings["camera_index"]), "index", 0, 255)
+    name = _text(b.get("name"), "name", 200) if "name" in b else None
+    uid = _text(b.get("uid"), "uid", 200) if "name" in b else None
     settings["camera_index"] = idx
-    if "name" in b:
-        settings["camera_name"] = str(b.get("name") or "")
-        settings["camera_uid"] = str(b.get("uid") or "")
-    save_settings()
+    if name is not None:
+        settings["camera_name"] = name
+        settings["camera_uid"] = uid
+    if not save_settings():
+        return _save_failed()
     log.info("Kamera gewählt: Index %s %s", idx, settings.get("camera_name") or "")
     cam.switch(idx)
     return jsonify(ok=True)
@@ -602,6 +988,7 @@ def diag():
         abort(403)
     lines = [f"LaserGun {VERSION} · {platform.platform()} · Python {platform.python_version()} · OpenCV {cv2.__version__}",
              f"Kamera: {json.dumps(cam.status(), ensure_ascii=False)}",
+             f"Kameramodus: {json.dumps(cam.mode, ensure_ascii=False) if cam.mode else 'nicht ermittelt (nur Windows/DirectShow)'}",
              f"Geräte: {json.dumps(camdev.list_devices(), ensure_ascii=False)}",
              f"Belichtung: {json.dumps(EXPO, ensure_ascii=False)} · Steuerung {camctl.tool()}",
              "Einstellungen: " + json.dumps({k: settings.get(k) for k in ("camera_index", "camera_name", "uvc_device",
@@ -614,12 +1001,14 @@ def diag():
 
 @app.post("/api/exposure")
 def api_exposure():
-    b = request.get_json(force=True)
-    settings["auto_exposure"] = bool(b.get("auto", settings["auto_exposure"]))
-    for key in ("exposure", "gain", "uvc_device"):
-        if key in b:
-            settings[key] = int(b[key])
-    save_settings()
+    b = json_body()
+    auto = _bool(b["auto"], "auto") if "auto" in b else settings["auto_exposure"]
+    limits = {"exposure": (1, 20000), "gain": (0, 255), "uvc_device": (0, 99)}
+    values = {key: _int(b[key], key, *limits[key]) for key in limits if key in b}
+    settings["auto_exposure"] = auto
+    settings.update(values)
+    if not save_settings():
+        return _save_failed()
     ok, vok = _expo_apply("manuell")
     return jsonify(ok=bool(ok and vok is not False), msg=EXPO["msg"])
 
@@ -628,7 +1017,7 @@ def api_exposure():
 def _sim_prepare(b):
     cfg = sim_cfg(b)
     fw, fh = cam.size
-    geo = circles.PaperGeometry(b.get("corners") or [], fw, fh)
+    geo = circles.PaperGeometry(_corners(b.get("corners")), fw, fh)
     chk = geo.check(cfg["stage"], cfg["real"], cfg["sim"], cfg["caliber"], cfg["cal_on"])
     geom = geo.geom(cfg["stage"], cfg["real"], cfg["sim"], cfg["caliber"], cfg["cal_on"])
     return cfg, geo, chk, geom
@@ -637,7 +1026,7 @@ def _sim_prepare(b):
 @app.post("/api/sim/preview")
 def api_sim_preview():
     try:
-        cfg, _, chk, geom = _sim_prepare(request.get_json(force=True))
+        cfg, _, chk, geom = _sim_prepare(json_body())
     except ValueError as e:
         return jsonify(ok=False, error=str(e))
     return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
@@ -646,7 +1035,7 @@ def api_sim_preview():
 @app.post("/api/sim/start")
 def api_sim_start():
     global sim, sim_result
-    b = request.get_json(force=True)
+    b = json_body()
     try:
         cfg, geo, chk, geom = _sim_prepare(b)
     except ValueError as e:
@@ -659,11 +1048,11 @@ def api_sim_start():
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
-        save_settings()
         sid = storage.sim_create(time.time(), cfg)
         sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
         sim_result = None
         test_hits.clear()
+    save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=sid, check=chk)
 
 
@@ -691,7 +1080,10 @@ def api_sim_result_clear():
 
 @app.get("/api/sim/recommend")
 def api_sim_recommend():
-    simd = float(request.args.get("sim", settings["sim_sim"]))
+    try:
+        simd = _distance(_query_num("sim", settings["sim_sim"]), "sim")
+    except ValueError as e:
+        raise ApiError(400, str(e))
     return jsonify(circles.recommend(storage.sim_list(True), simd))
 
 
@@ -708,7 +1100,9 @@ def api_sim_series_one(sid):
 
 @app.delete("/api/sim/series/<int:sid>")
 def api_sim_series_delete(sid):
-    if sim and sim["id"] == sid:
+    with lock:
+        running = bool(sim and sim["id"] == sid)
+    if running:
         return jsonify(error="Serie läuft noch."), 409
     storage.sim_delete(sid)
     return jsonify(ok=True)
@@ -716,12 +1110,17 @@ def api_sim_series_delete(sid):
 
 @app.get("/sim/pdf")
 def sim_pdf():
-    real = int(request.args.get("real", settings["sim_real"]))
-    simd = int(request.args.get("sim", settings["sim_sim"]))
-    if simd <= real:
-        abort(400)
-    st = request.args.get("stage", "all")
-    stages = list(range(len(circles.STAGES))) if st == "all" else [circles.clamp_stage(st)]
+    try:
+        real = _distance(_query_num("real", settings["sim_real"]), "real")
+        simd = _distance(_query_num("sim", settings["sim_sim"]), "sim")
+        if simd <= real:
+            raise ValueError("sim: Simulierte Distanz muss größer als die reale sein.")
+        st = request.args.get("stage", "all")
+        stages = list(range(len(circles.STAGES))) if st == "all" else [circles.clamp_stage(_int(st, "stage"))]
+    except (ApiError, ValueError) as e:
+        return Response(getattr(e, "message", None) or str(e), 400, mimetype="text/plain; charset=utf-8")
+    real = int(real) if real == int(real) else real
+    simd = int(simd) if simd == int(simd) else simd
     name = f"lasergun_{real}m_sim{simd}m_{'alle' if st == 'all' else 'stufe' + str(stages[0] + 1)}.pdf"
     return Response(circles.pdf(real, simd, stages), mimetype="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{name}"'})
@@ -730,38 +1129,44 @@ def sim_pdf():
 # --- Fangschuss -------------------------------------------------------------------
 def _gm_prepare(b):
     ex = b.get("ex", settings["game_ex"])
+    if not isinstance(ex, str):
+        raise ApiError(400, "ex: Text erwartet.")
     wild.get(ex)
-    real = float(b.get("real", settings["game_real"]))
-    sim_req = float(b.get("sim", settings["game_sim"]))
+    real = _distance(b.get("real", settings["game_real"]), "real")
+    sim_req = _distance(b.get("sim", settings["game_sim"]), "sim")
     simd = wild.eff_sim(wild.get(ex), real, sim_req)
     if simd is None:
         raise ValueError("Übung passt bei dieser realen Distanz auf keinen Maßstab.")
     fw, fh = cam.size
-    geo = wild.GameGeometry(ex, b.get("corners") or [], fw, fh, real, simd)
+    geo = wild.GameGeometry(ex, _corners(b.get("corners")), fw, fh, real, simd)
     cfg = {"ex": ex, "title": geo.ex["title"], "real": real, "sim": simd, "sim_req": sim_req,
            "scale": round(1 / geo.k, 2),
-           "n": max(1, min(50, int(b.get("n", settings["game_n"]))))}
+           "n": max(1, min(50, int(_num(b.get("n", settings["game_n"]), "n"))))}
     return cfg, geo, geo.check(), geo.geom()
 
 
 @app.get("/api/game/options")
 def api_game_options():
-    ex = wild.get(request.args.get("ex", settings["game_ex"]))
-    real = float(request.args.get("real", settings["game_real"]))
+    try:
+        ex = wild.get(request.args.get("ex", settings["game_ex"]))
+        real = _distance(_query_num("real", settings["game_real"]), "real")
+    except ValueError as e:
+        raise ApiError(400, str(e))
     return jsonify([{"sim": s, "eff": wild.eff_sim(ex, real, s)} for s in wild.SIM_DISTS if s >= real])
 
 
 @app.post("/api/game/style")
 def api_game_style():
-    settings["game_style"] = wild.style_norm(request.get_json(force=True))
-    save_settings()
+    settings["game_style"] = wild.style_norm(json_body())
+    if not save_settings():
+        return _save_failed()
     return jsonify(ok=True, style=settings["game_style"])
 
 
 @app.post("/api/game/preview")
 def api_game_preview():
     try:
-        cfg, _, chk, geom = _gm_prepare(request.get_json(force=True))
+        cfg, _, chk, geom = _gm_prepare(json_body())
     except ValueError as e:
         return jsonify(ok=False, error=str(e))
     return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
@@ -771,7 +1176,7 @@ def api_game_preview():
 def api_game_start():
     global gm, gm_result
     try:
-        cfg, geo, chk, geom = _gm_prepare(request.get_json(force=True))
+        cfg, geo, chk, geom = _gm_prepare(json_body())
     except ValueError as e:
         return jsonify(error=str(e)), 400
     if not chk["fits"]:
@@ -783,11 +1188,11 @@ def api_game_start():
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)
-        save_settings()
         gid = storage.game_create(time.time(), cfg)
         gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
         gm_result = None
         test_hits.clear()
+    save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=gid)
 
 
@@ -820,7 +1225,9 @@ def api_game_series():
 
 @app.delete("/api/game/series/<int:gid>")
 def api_game_series_delete(gid):
-    if gm and gm["id"] == gid:
+    with lock:
+        running = bool(gm and gm["id"] == gid)
+    if running:
         return jsonify(error="Serie läuft noch."), 409
     storage.game_delete(gid)
     return jsonify(ok=True)
@@ -828,8 +1235,11 @@ def api_game_series_delete(gid):
 
 @app.get("/game/pdf")
 def game_pdf():
-    real = float(request.args.get("real", settings["game_real"]))
-    simd = float(request.args.get("sim", settings["game_sim"]))
+    try:
+        real = _distance(_query_num("real", settings["game_real"]), "real")
+        simd = _distance(_query_num("sim", settings["game_sim"]), "sim")
+    except (ApiError, ValueError) as e:
+        return Response(getattr(e, "message", None) or str(e), 400, mimetype="text/plain; charset=utf-8")
     ex = request.args.get("ex", settings["game_ex"])
     ids = wild.ORDER if ex == "all" else [e for e in wild.ORDER if e.startswith(ex + "_")] or [ex]
     try:
@@ -854,7 +1264,9 @@ def api_session(sid):
 
 @app.delete("/api/sessions/<int:sid>")
 def api_session_delete(sid):
-    if session and session["id"] == sid:
+    with lock:
+        running = bool(session and session["id"] == sid)
+    if running:
         return jsonify(error="Session läuft noch."), 409
     storage.delete_session(sid)
     (SNAP / f"{sid}.jpg").unlink(missing_ok=True)
