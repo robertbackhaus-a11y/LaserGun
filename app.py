@@ -17,6 +17,7 @@ import platform
 import math
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -68,23 +69,6 @@ DEFAULTS = {
 }
 
 
-def load_settings():
-    s = dict(DEFAULTS)
-    if SETTINGS_FILE.exists():
-        try:
-            s.update(json.loads(SETTINGS_FILE.read_text()))
-        except Exception:  # noqa: BLE001
-            pass
-    return s
-
-
-def save_settings():
-    SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
-
-
-settings = load_settings()
-storage.init()
-
 # --- Protokoll (data/lasergun.log, rotierend) – für Diagnose von Kamera-/Startproblemen ---
 LOG_FILE = DATA / "lasergun.log"
 _fh = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
@@ -92,6 +76,104 @@ _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(mess
 logging.getLogger("lasergun").addHandler(_fh)
 logging.getLogger("lasergun").setLevel(logging.INFO)
 log = logging.getLogger("lasergun.app")
+
+
+# --- Einstellungen (data/settings.json) ---------------------------------------------------------------------
+# Schreiben: temporäre Datei im selben Ordner → flush/fsync → os.replace (atomar); der vorherige gültige Stand bleibt
+# als settings.json.bak erhalten. Lesen: eine beschädigte Datei wird nie stillschweigend durch Standardwerte ersetzt –
+# sie wird protokolliert, als settings.json.corrupt-<Zeit> gesichert und, falls möglich, aus der .bak wiederhergestellt.
+_settings_lock = threading.RLock()
+
+
+def _read_settings_file(path):
+    """(dict, None) bei Erfolg, sonst (None, Fehlertext). utf-8-sig toleriert ein BOM (z. B. von Notepad)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:             # JSONDecodeError und UnicodeDecodeError sind ValueError
+        return None, f"{type(e).__name__}: {e}"
+    if not isinstance(data, dict):
+        return None, f"JSON-Objekt erwartet, gefunden: {type(data).__name__}"
+    return data, None
+
+
+def _preserve_corrupt(path):
+    kept = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        shutil.copy2(path, kept)
+        return kept
+    except OSError:
+        log.exception("Beschädigte Einstellungsdatei konnte nicht gesichert werden")
+        return None
+
+
+def load_settings(path=None):
+    path = Path(SETTINGS_FILE if path is None else path)
+    s = dict(DEFAULTS)
+    if not path.exists():
+        return s
+    data, err = _read_settings_file(path)
+    if data is None:
+        kept = _preserve_corrupt(path)
+        log.error("Einstellungsdatei %s ist nicht lesbar (%s); Kopie: %s", path, err, kept)
+        bak = path.with_name(path.name + ".bak")
+        if bak.exists():
+            data, err2 = _read_settings_file(bak)
+            if data is not None:
+                log.warning("Einstellungen aus der Sicherung %s wiederhergestellt", bak)
+            else:
+                log.error("Auch die Sicherung %s ist nicht lesbar (%s)", bak, err2)
+        if data is None:
+            log.error("Es werden Standardwerte verwendet (Passwort, Kalibrierung und Kameraauswahl müssen neu gesetzt werden)")
+            return s
+    s.update(data)
+    return s
+
+
+def _replace_file(src, dst):
+    """os.replace mit kurzen Wiederholungen: Unter Windows blockieren Virenscanner/Editoren das Ziel manchmal kurz."""
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
+def save_settings():
+    """settings.json atomar schreiben. True = gespeichert, False = Fehler (protokolliert, alte Datei unverändert)."""
+    with _settings_lock:
+        path = Path(SETTINGS_FILE)
+        tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+        try:
+            data = json.dumps(dict(settings), indent=2)         # Kopie: andere Threads dürfen weiter ändern
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if path.exists() and _read_settings_file(path)[0] is not None:       # nur gültigen Stand sichern
+                bak_tmp = tmp.with_name(tmp.name + ".bak")
+                shutil.copyfile(path, bak_tmp)
+                _replace_file(bak_tmp, path.with_name(path.name + ".bak"))
+            _replace_file(tmp, path)
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("Einstellungen konnten nicht gespeichert werden (%s)", path)
+            for leftover in (tmp, tmp.with_name(tmp.name + ".bak")):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return False
+
+
+def _save_failed():
+    return jsonify(error="Einstellungen konnten nicht gespeichert werden (siehe Protokoll)."), 500
+
+
+settings = load_settings()
+storage.init()
 
 lock = threading.Lock()
 session = None   # {"id", "started", "note", "targets": [Target]}
@@ -538,7 +620,8 @@ def api_net():
         if len(pw) < 4:
             return jsonify(error="Passwort mindestens 4 Zeichen."), 400
         settings["net_pw"] = _pw_hash(pw)
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     return jsonify(ok=True, net=net_public())
 
 
@@ -735,7 +818,8 @@ def api_settings():
         if key in b:
             settings[key] = max(lo, min(hi, int(b[key])))
     apply_detection()
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     return jsonify(ok=True, settings=settings_public())
 
 
@@ -752,7 +836,8 @@ def api_camera():
     if "name" in b:
         settings["camera_name"] = str(b.get("name") or "")
         settings["camera_uid"] = str(b.get("uid") or "")
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     log.info("Kamera gewählt: Index %s %s", idx, settings.get("camera_name") or "")
     cam.switch(idx)
     return jsonify(ok=True)
@@ -781,7 +866,8 @@ def api_exposure():
     for key in ("exposure", "gain", "uvc_device"):
         if key in b:
             settings[key] = int(b[key])
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     ok, vok = _expo_apply("manuell")
     return jsonify(ok=bool(ok and vok is not False), msg=EXPO["msg"])
 
@@ -821,11 +907,11 @@ def api_sim_start():
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
-        save_settings()
         sid = storage.sim_create(time.time(), cfg)
         sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
         sim_result = None
         test_hits.clear()
+    save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=sid, check=chk)
 
 
@@ -918,7 +1004,8 @@ def api_game_options():
 @app.post("/api/game/style")
 def api_game_style():
     settings["game_style"] = wild.style_norm(json_body())
-    save_settings()
+    if not save_settings():
+        return _save_failed()
     return jsonify(ok=True, style=settings["game_style"])
 
 
@@ -947,11 +1034,11 @@ def api_game_start():
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)
-        save_settings()
         gid = storage.game_create(time.time(), cfg)
         gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
         gm_result = None
         test_hits.clear()
+    save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=gid)
 
 
