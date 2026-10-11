@@ -1335,6 +1335,8 @@ class DrillMode:
         L.addLayout(hrow(*cb))
         self.hint = lab()
         L.addWidget(self.hint)
+        L.addWidget(lab("Der gestrichelte Rahmen um die Zonen ist der Zielbereich: Treffer außerhalb (zum Beispiel Spiegelungen) "
+                        "gelten vor dem Startsignal nicht als Fehlstart und werden nur als Testtreffer angezeigt."))
         L.addLayout(hrow(btn("Punkt zurück", self.undo), btn("Zone abschließen", self.finish_zone, primary=True)))
         self.zlist = QListWidget()
         self.zlist.setMaximumHeight(100)
@@ -1604,6 +1606,11 @@ class DrillMode:
                 ys = [y for _, y in z["points"]]
                 p.setFont(mono(11))
                 p.drawText(qpt(r, cx, min(ys)) + QPointF(-4, 16), cls)
+        area = core.drillmod.hit_area(zones)
+        if area:                                                   # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen(QColor(255, 255, 255, 120), 1.2, [2, 5]))
+            p.drawRect(QRectF(qpt(r, area[0], area[1]), qpt(r, area[2], area[3])))
         if mode == "drillsetup" and self.cur:
             col = QColor(self.ZCOL[self.cls])
             p.setBrush(Qt.NoBrush)

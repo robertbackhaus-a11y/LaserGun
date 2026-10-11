@@ -120,6 +120,72 @@ class Geometry(unittest.TestCase):
         self.assertEqual(drill.stats([], PEN)["mean_rt"], None)
 
 
+class TargetArea(unittest.TestCase):
+    """Zielbereich: Treffer außerhalb (Spiegelungen im Bild) sind vor dem Startsignal kein Fehlstart."""
+    SMALL = [A_ZONE]                                         # Zone 0,4–0,6 → Zielbereich 0,35–0,65 (Rand mindestens 0,05)
+
+    def test_area_is_the_box_around_all_zones_plus_a_margin(self):
+        x0, y0, x1, y1 = drill.hit_area(self.SMALL)
+        self.assertEqual([round(v, 3) for v in (x0, y0, x1, y1)], [0.35, 0.35, 0.65, 0.65])
+        wide = {"cls": "C", "points": [[0.3, 0.2], [0.7, 0.2], [0.7, 0.6]]}
+        x0, y0, x1, y1 = drill.hit_area([A_ZONE, wide])
+        self.assertAlmostEqual(x0, 0.3 - 0.25 * 0.4, places=6)               # Rand = 25 % der Breite
+        self.assertAlmostEqual(y1, 0.6 + 0.25 * 0.4, places=6)               # …und der Höhe
+
+    def test_area_is_clipped_to_the_image_and_empty_without_zones(self):
+        x0, y0, x1, y1 = drill.hit_area([D_ZONE])
+        self.assertEqual((x0, y0, x1, y1), (0.0, 0.0, 1.0, 1.0))
+        self.assertIsNone(drill.hit_area([]))
+        self.assertIsNone(drill.hit_area([{"cls": "A", "points": [[0.4, 0.4], [0.6, 0.6]]}]))
+
+    def test_reflection_outside_the_area_is_no_false_start(self):
+        h = Harness(n=1, zones=self.SMALL, dmin=0.4, dmax=0.4)
+        h.engine.start()
+        self.assertTrue(h.wait_phase("wait"))
+        self.assertFalse(h.hit((0.99, 0.5)))                 # Spiegelung am Bildrand: nicht verbraucht → Testtreffer der Anwendung
+        self.assertTrue(h.wait_phase("live"))                # das Signal kommt trotzdem
+        self.assertEqual(h.shots, [])
+        h.shoot_when_live(CENTER, 0.2)
+        self.assertTrue(h.finished.wait(3))
+        self.assertEqual([(s["early"], s["zone"]) for s in h.shots], [(False, "A")])
+        self.assertEqual(h.beeper.beeps, 1)
+
+    def test_hit_inside_the_area_is_still_a_false_start(self):
+        for pos in (CENTER, (0.36, 0.5), (0.64, 0.64)):      # in der Zone und im Rand
+            h = Harness(n=1, zones=self.SMALL, dmin=0.4, dmax=0.4)
+            h.engine.start()
+            self.assertTrue(h.wait_phase("wait"))
+            self.assertTrue(h.hit(pos), pos)
+            self.assertTrue(h.wait_phase("live"), pos)
+            h.shoot_when_live(CENTER, 0.2)
+            self.assertTrue(h.finished.wait(3))
+            self.assertEqual([s["early"] for s in h.shots], [True, False], pos)
+
+    def test_late_frame_outside_the_area_before_the_signal_is_ignored(self):
+        h = Harness(n=1, zones=self.SMALL)
+        h.engine.start()
+        self.assertTrue(h.wait_phase("live"))
+        t0 = h.engine._t_beep
+        self.assertFalse(h.hit((0.99, 0.5), t=t0 - 0.01))   # Bild vor dem Signal, außerhalb: kein Fehlstart
+        self.assertTrue(h.hit(CENTER, t=t0 + 0.3))
+        self.assertTrue(h.finished.wait(3))
+        self.assertEqual([(s["early"], s["zone"]) for s in h.shots], [(False, "A")])
+
+    def test_after_the_signal_a_shot_outside_the_zones_is_still_a_miss(self):
+        h = Harness(n=1, zones=self.SMALL)
+        h.engine.start()
+        h.shoot_when_live((0.9, 0.9), 0.4)                   # nach dem Signal bleibt alles wie bisher: Fehlschuss mit Strafzeit
+        self.assertTrue(h.finished.wait(3))
+        s = h.shots[0]
+        self.assertEqual((s["early"], s["zone"], s["penalty"]), (False, None, 2.5))
+        self.assertAlmostEqual(s["rt"], 0.4, places=3)
+
+    def test_without_zones_nothing_is_filtered(self):
+        e = drill.Drill(cfg(zones=[]), FakeBeeper(), lambda s: None, lambda c: None)
+        self.assertIsNone(e.area)
+        self.assertTrue(e._inside({"x": 0.99, "y": 0.01}))
+
+
 class Rounds(unittest.TestCase):
     def test_reaction_time_zone_and_penalty(self):
         h = Harness(n=1)
