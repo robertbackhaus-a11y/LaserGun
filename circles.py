@@ -18,6 +18,7 @@ PAGE_W, PAGE_H = 210.0, 297.0
 CORNERS_MM = [(15.0, 15.0), (195.0, 15.0), (195.0, 282.0), (15.0, 282.0)]  # 1 OL, 2 OR, 3 UR, 4 UL
 CENTER_MM = (105.0, 148.5)
 MIN_CIRCLE_PX = 10          # darunter ist die Stufe mit dieser Kamera/Distanz nicht auswertbar
+MIN_QUAD_AREA_PX = 4.0       # Fläche des Eckenvierecks im Bild, darunter gilt die Kalibrierung als entartet
 
 # Empfehlungslogik
 UP_RATE, UP_SERIES, UP_MIN_SHOTS = 0.85, 3, 60
@@ -58,10 +59,19 @@ class PaperGeometry:
         self.fw, self.fh = int(fw), int(fh)
         self.corners = [[float(x), float(y)] for x, y in corners_norm]
         px = np.float32([[x * self.fw, y * self.fh] for x, y in self.corners])
+        if not np.isfinite(px).all():
+            raise ValueError("Eckpunkte müssen endliche Zahlen sein.")
         if not cv2.isContourConvex(px.reshape(-1, 1, 2)):
             raise ValueError("Ecken ergeben kein konvexes Viereck – Reihenfolge 1→2→3→4 prüfen.")
-        self.H = cv2.getPerspectiveTransform(px, np.float32(CORNERS_MM))
-        self.Hi = np.linalg.inv(self.H)
+        if abs(cv2.contourArea(px.reshape(-1, 1, 2))) < MIN_QUAD_AREA_PX:
+            raise ValueError("Die vier Ecken liegen zu eng beieinander oder auf einer Linie.")
+        try:
+            self.H = cv2.getPerspectiveTransform(px, np.float32(CORNERS_MM))
+            self.Hi = np.linalg.inv(self.H)
+        except (cv2.error, np.linalg.LinAlgError) as e:
+            raise ValueError("Ecken ergeben keine gültige Abbildung.") from e
+        if not (np.isfinite(self.H).all() and np.isfinite(self.Hi).all()):
+            raise ValueError("Ecken ergeben keine gültige Abbildung.")
 
     def to_mm(self, nx, ny):
         p = cv2.perspectiveTransform(np.float32([[[nx * self.fw, ny * self.fh]]]), self.H)[0, 0]
