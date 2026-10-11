@@ -193,8 +193,11 @@ class Drill:
                 early_in_row = 0
                 t_beep = self.beeper.beep()                          # nicht unter der Sperre; Treffer landen währenddessen in der Warteschlange
                 if t_beep is None:
-                    self.error = "Das Startsignal konnte nicht ausgegeben werden (Audio). Training abgebrochen."
-                    log.error(self.error)
+                    with self._cv:
+                        aborted = self._stopped
+                    if not aborted:                                  # bei einem Abbruch durch den Anwender ist es kein Audiofehler
+                        self.error = "Das Startsignal konnte nicht ausgegeben werden (Audio). Training abgebrochen."
+                        log.error(self.error)
                     break
                 with self._cv:
                     if self._stopped:

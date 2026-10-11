@@ -335,6 +335,19 @@ class Abort(unittest.TestCase):
         self.assertEqual(h.done, [False])
         self.assertEqual(h.shots, [])
 
+    def test_abort_while_the_signal_starts_is_not_reported_as_an_audio_error(self):
+        gate = threading.Event()
+        h = Harness(beeper=FakeBeeper(gate=gate, fail=True), n=2)            # beep() liefert nach dem Abbruch None
+        h.engine.start()
+        end = time.monotonic() + 3
+        while h.beeper.beeps == 0 and time.monotonic() < end:
+            time.sleep(0.002)
+        h.engine.stop()
+        gate.set()
+        self.assertTrue(h.finished.wait(3))
+        self.assertEqual(h.done, [False])
+        self.assertIsNone(h.engine.error)                                    # der Anwender hat abgebrochen, kein Audiofehler
+
     def test_stop_twice_and_after_the_end_is_harmless(self):
         h = Harness(n=1, timeout=0.05)
         h.run_to_end()
@@ -488,6 +501,32 @@ class BeeperTests(unittest.TestCase):
                 mock.patch("audio.subprocess.Popen"), self.assertLogs("lasergun.audio", "WARNING"):
             t = b.beep()                                              # niemand ruft den Callback auf
         self.assertIsNotNone(t)
+
+    def test_abort_during_the_signal_start_plays_nothing_afterwards(self):
+        mod = self.fake_sounddevice()
+        with mock.patch.dict(sys.modules, {"sounddevice": mod}):
+            b = audio.Beeper(self.dir)
+        result = []
+        with mock.patch.object(audio.sys, "platform", "linux"), mock.patch("audio.shutil.which", return_value="/usr/bin/aplay"),                 mock.patch("audio.subprocess.Popen") as popen:
+            t = threading.Thread(target=lambda: result.append(b.beep()))
+            t.start()
+            time.sleep(0.05)                                              # beep() wartet auf den Audio-Callback
+            b.stop()                                                      # Abbruch genau jetzt
+            t.join(2)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(result, [None])                                  # kein Zeitstempel für einen abgebrochenen Ton
+        popen.assert_not_called()                                         # und kein Ton über den Systemplayer
+
+    def test_beep_after_an_abort_works_again(self):
+        mod = self.fake_sounddevice()
+        with mock.patch.dict(sys.modules, {"sounddevice": mod}):
+            b = audio.Beeper(self.dir)
+        b.stop()
+        import numpy as np
+        out = np.zeros((audio.BLOCK, 1), np.float32)
+        info = types.SimpleNamespace(outputBufferDacTime=1.020, currentTime=1.000)
+        threading.Thread(target=lambda: (time.sleep(0.05), b.stream.callback(out, audio.BLOCK, info, None))).start()
+        self.assertIsNotNone(b.beep())
 
     def test_stop_clears_the_buffer(self):
         with mock.patch.dict(sys.modules, {"sounddevice": None}), self.assertLogs("lasergun.audio", "WARNING"):
