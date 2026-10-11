@@ -2,7 +2,7 @@
 
 Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.0.2 ist abgeschlossen** (Tag `v2.0.2`, Merge-Commit `a739fae`). Die nächste Phase 2.1.0 ist dokumentiert, aber noch nicht begonnen.
+**Status:** Version **2.1.0 ist abgeschlossen** (Tag `v2.1.0`, Merge-Commit `b236a75`), davor **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). Der Inhalt von 2.1.0 (Kameramodus und Bildrate) weicht von der ursprünglichen Planung ab: Die geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist **nicht** Teil von 2.1.0 und bleibt offen als nächste Version; die späteren Versionsnummern sind neu zu vergeben.
 
 ## Leitlinien
 
@@ -11,6 +11,26 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Vor jeder Änderung Regressionstest, eigener Branch/PR, Review, messbare Abnahme; Datenbankmigrationen mit Backup und Migrationsprüfung.
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
+
+## Status nach 2.1.0
+
+### 2.1.0 – Abgeschlossen (Kameramodus und Bildrate)
+
+- Auswählbare Kameraauflösungen 640 × 480, 1280 × 720 und 1920 × 1080 in Desktop- und Weboberfläche (**CAM-03** umgesetzt)
+- Bestehender Standard 1280 × 720; Installationen ohne Eintrag bleiben dabei
+- Tatsächlich gelieferte Auflösung und Format (FOURCC, MJPG/YUY2) werden angezeigt; liefert der Treiber einen anderen Modus, wird dieser übernommen und erklärt
+- Bildrate wird aus den Zeitpunkten tatsächlich gelesener Frames gemessen (nicht aus `CAP_PROP_FPS`)
+- Hinweis bei weniger als 10 fps (Treffererkennung kann beeinträchtigt sein); es werden keine Einstellungen automatisch geändert
+- Auflösung wird in den Einstellungen gespeichert; Kamerawechsel und Neuverbindung berücksichtigen sie
+- Treffererkennung, Kalibrierung, Wertung, Trainingsprogramme und die Windows-Initialisierung aus 2.0.2 unverändert
+- 342 automatisierte Tests lokal (vorher 307; **keine CI**); Praxistest durch den Anwender abgenommen. Weitere Kamera- und Betriebssystemkombinationen sind nicht vollständig getestet; nach einem Wechsel des Seitenverhältnisses ist eine neue Kalibrierung nötig
+
+### Offen nach 2.1.0
+
+- **Belichtungsprüfung** (**CAM-02**, Belichtung und Gain): angefordert vs. tatsächlich wirksam, unter Windows weiterhin nicht nachgewiesen
+- **CV-08:** Erkennung heller (gesättigter) Laserpunkte
+- **CV-09:** Fehlauslösungen durch Bewegung im Bild
+- **CAM-04**, **UI-03**, **UI-01** (defensive Behandlung fehlerhafter API-Antworten im Qt-Poll) und die Mess- und Testplattform (E2)
 
 ## Status nach 2.0.2
 
@@ -42,9 +62,9 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 
 Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen**: LaserGun fordert 400 (40 ms) an, Windows rundet auf 2⁻⁵ s, eine Rückmeldung der Kamera gibt es nicht. Der Anwender hat den Praxistest als abgeschlossen gemeldet. Einzeln dokumentiert sind Kamera/Bildrate und Treffererkennung; Freies Training, Distanzsimulation beziehungsweise Fangschuss, Kalibrierung, Wertung, Kamera-Wiederverbindung und LAN-Zugriff sind **nicht einzeln dokumentiert**.
 
-### Offene Themen aus dem Praxistest (noch nicht umgesetzt)
+### Offene Themen aus dem Praxistest
 
-- **CAM-03:** Kameraauflösung und Format künftig konfigurierbar machen (mehr Pixel auf der Scheibe).
+- ✔ **CAM-03:** Kameraauflösung konfigurierbar machen (mehr Pixel auf der Scheibe) – in 2.1.0 umgesetzt (Auflösung wählbar, Format wird angezeigt; das Format selbst bleibt automatisch MJPG).
 - **CAM-04:** Initialisierungszeit reduzieren (Start dauert ca. 5–6 s; jeder `cap.set()`-Aufruf baut den DirectShow-Graphen neu auf).
 - **CV-08:** Gesättigte beziehungsweise nahezu weiße Laserpunkte untersuchen (bei Gain 40: Rotanstieg 26–51 gegenüber Helligkeitsanstieg 110–170).
 - **CV-09:** Fehlauslösungen durch Bewegung im Bild untersuchen.
@@ -56,7 +76,8 @@ Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen
 |---|---|---|---|
 | **2.0.1** ✔ | Gesicherte Ausgangsbasis | Git-Tag, Originalquellen, keine Modifikation | privates Remote und Tag verifiziert (Phase 5) |
 | **2.0.2** ✔ abgeschlossen (`v2.0.2`) | Technische Absicherung | API-Origin/Host und Content-Type, Kamera-Exception/Release/Reconnect, Lock-Hygiene, atomares `settings.json`, Eingabevalidierung, Löschbestätigung Qt, erste Geometrie-/Persistenztests, DirectShow-Kamera-Initialisierung (Praxisbefund) | API-Sicherheitsregression und Wertungsreferenztests bestanden; keine fachliche Änderung. Erreicht: 307 Tests lokal bestanden, Praxistest durchgeführt |
-| **2.1.0** | Mess- und Testplattform | Erkennung ohne Kamera aufrufbar, verlustfreie Frame-Aufzeichnung mit Metadaten, Replay, synthetische Testfälle, Timing und Kamera-Soll/Ist-Diagnose, Ausbau der Diagnose, Messung von Verarbeitungslatenzen und Frame-Verlusten, einfache GitHub-Actions-CI (Syntax und Tests) | Replay deterministisch; TP/FP/FN, Positionsfehler, Frame- und Callback-Dauer auswertbar |
+| **2.1.0** ✔ abgeschlossen (`v2.1.0`) | Kameramodus und Bildrate | Auswählbare Auflösung (640×480, 1280×720, 1920×1080), Anzeige von Ist-Auflösung, Format und gemessener Bildrate, Hinweis unter 10 fps, Speicherung in den Einstellungen | Erreicht: 342 Tests lokal bestanden, Praxistest abgenommen; Erkennung und Wertung unverändert |
+| **nächste** (bisher als 2.1.0 geplant) | Mess- und Testplattform | Erkennung ohne Kamera aufrufbar, verlustfreie Frame-Aufzeichnung mit Metadaten, Replay, synthetische Testfälle, Timing und Kamera-Soll/Ist-Diagnose, Ausbau der Diagnose, Messung von Verarbeitungslatenzen und Frame-Verlusten, einfache GitHub-Actions-CI (Syntax und Tests) | Replay deterministisch; TP/FP/FN, Positionsfehler, Frame- und Callback-Dauer auswertbar |
 | **2.2.0** | Erkennungsgenauigkeit | Blob-Score/Größen- und Formfilter vergleichen, Pixelkoordinaten-Offset prüfen, Schutzfenster bei Belichtungswechsel, Pulssignatur und Kamera-Rückprüfung untersuchen; Optimierungen selektiv übernehmen | messbarer Qualitätsgewinn ohne nachteiligen Recall; Referenzdaten für mehrere Bedingungen |
 | **2.3.0** | Architektur und Daten | Zustandsklasse, vereinheitlichte serverseitige Aggregation, Qt-Fehlerpfade/Blockaden, `PRAGMA user_version`, additive Migrationen, Kalibrier-/Geometrie-/App-Version und Erkennungsparameter je Einheit persistieren | Bestehende DB migriert ohne Datenverlust, Sim/Game-Auswertung historisch reproduzierbar, Qt/Web gleichwertig |
 | **2.4.0** | Erweiterbarkeit und Funktionen | Entscheidung Datenquelle `scheiben/` vs. `game.py`, versionierte Scheibendefinition, Zonenzuordnung und Punkte flexibler, Session-Export/Detailauswertung, neue Scheibentypen nach fachlicher Freigabe | alte Übungs-IDs und Ergebnisse gültig, neue Definition mit Regressionstest, vollständige Darstellung in beiden UIs |
@@ -76,12 +97,12 @@ Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen
 - ✔ **CAM-01:** `_run/_loop` Ausnahmebehandlung, Kamera-Freigabe, Log und Wiederanlauf (Phase 5 A-2).
 - ✔ **ARC-01:** Lock-Haltezeiten in `/api/state` und Sessionstart verkürzen; Semantik der JSON-Antwort erhalten (Phase 5 A-1/A-5).
 - ✔ **CFG-01:** Einstellungen atomar mit eigenem Lock speichern; beschädigte Datei melden statt stumm defaults zu übernehmen (Phase 5 A-3).
-- ✔ **TEST-01:** Referenzpunkte und Grenzfälle für `scoring`, `circles`, `game`, temporäre SQLite-Datenbank (Phasen 2/4/5). Grundlage geschaffen (307 Tests); Detektor-Tests ohne Kamera und Replay folgen in 2.1.0.
+- ✔ **TEST-01:** Referenzpunkte und Grenzfälle für `scoring`, `circles`, `game`, temporäre SQLite-Datenbank (Phasen 2/4/5). Grundlage geschaffen (307 Tests); Detektor-Tests ohne Kamera und Replay folgen in der Mess- und Testplattform.
 - ◐ **UI-01:** Qt-Löschbestätigung, defensive Behandlung fehlerhafter API-Antworten (Phase 2 F-1; Phase 5 A-6). Umgesetzt ist die Löschbestätigung; die defensive Behandlung fehlerhafter API-Antworten im Qt-Poll ist weiterhin offen (siehe UI-02).
 - ✔ **API-02:** Eingabevalidierung für die API-Routen (ungültige Eingaben ergeben 400 statt 500, entartete Ziele und Kalibrierecken werden abgewiesen).
 - ✔ **CAM-00:** DirectShow-Initialisierung korrigiert (Praxisbefund: YUY2 mit ca. 4,2 fps statt MJPG mit ca. 30 fps); Rücklesen von Format, Größe und Bildrate unter Windows, ein Ersatzversuch, Diagnose unter `/diag`.
 
-### E2 – Detektor-Messbarkeit (2.1.0)
+### E2 – Detektor-Messbarkeit (nächste Version, bisher als 2.1.0 geplant)
 
 - **CV-01:** Detektor aus Kameralebenszyklus entkoppeln, algorithmisch identisches Verhalten.
 - **CV-02:** Verlustfreie Frameaufzeichnung mit Zeitstempel, Parametern, Annotation; Replay ohne Hardware.
