@@ -33,16 +33,15 @@ AREA_MARGIN = 0.25      # Rand um die Zonen (Anteil der Zonenbreite/-höhe), inn
 AREA_MIN_MARGIN = 0.05  # …mindestens so viel (normierte Bildkoordinaten)
 
 
-def hit_area(zones, margin=AREA_MARGIN, min_margin=AREA_MIN_MARGIN):
-    """Zielbereich (x0, y0, x1, y1) in normierten Bildkoordinaten: das Rechteck um alle Zonen (bzw. Punkte) plus Rand
-    (`margin` = Anteil der Breite/Höhe, mindestens `min_margin` des Bildes). Treffer außerhalb – meist Spiegelungen im Bild –
-    zählen nicht. None, wenn es keine Zone gibt."""
+def hit_area(zones):
+    """Zielbereich (x0, y0, x1, y1) in normierten Bildkoordinaten: das Rechteck um alle Zonen plus Rand. Treffer außerhalb – meist
+    Spiegelungen im Bild – sind vor dem Startsignal kein Fehlstart und zählen nicht. None, wenn es keine Zone gibt."""
     pts = [p for z in zones if len(z["points"]) >= 3 for p in z["points"]]
     if not pts:
         return None
     x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
     y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
-    mx, my = max(min_margin, margin * (x1 - x0)), max(min_margin, margin * (y1 - y0))
+    mx, my = max(AREA_MIN_MARGIN, AREA_MARGIN * (x1 - x0)), max(AREA_MIN_MARGIN, AREA_MARGIN * (y1 - y0))
     return max(0.0, x0 - mx), max(0.0, y0 - my), min(1.0, x1 + mx), min(1.0, y1 + my)
 
 
@@ -103,9 +102,7 @@ class Drill:
         self.rng = rng or random.uniform
         self.shots = []                          # nur vom Ablaufthread beschrieben
         self.error = None                        # Grund eines Abbruchs durch einen Fehler (z. B. kein Ton)
-        # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen); die Anwendung gibt den Bereich nach ihren Einstellungen
-        # vor (cfg["area"], None = aus), ohne Angabe gelten die Standardwerte
-        self.area = (tuple(cfg["area"]) if cfg["area"] else None) if "area" in cfg else hit_area(cfg["zones"])
+        self.area = hit_area(cfg["zones"])       # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
         self._cv = threading.Condition()
         self._phase = "pause"                    # pause · wait · live · done
         self._round = 0                          # abgeschlossene Runden

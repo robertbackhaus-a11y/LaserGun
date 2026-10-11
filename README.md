@@ -15,7 +15,7 @@ Das Programm wird im Tab *Training* oben ausgewählt (Reihenfolge in der Auswahl
 
 Alle Modi nutzen dieselbe Kamera und dieselbe Treffererkennung. Die Ergebnisse stehen im *Verlauf*.
 
-**Zielbereich:** In jedem Programm zählen nur Treffer innerhalb eines Zielbereichs: dem Rechteck um die Ziele (Freies Training), um die vier Eckmarken des Blatts (Distanzsimulation, Fangschuss) bzw. um die Zonen (Reaktion), jeweils mit 25 % Rand. Es ist im Kamerabild gestrichelt eingezeichnet. Treffer weiter außen, zum Beispiel Spiegelungen am Bildrand, werden nur als Testtreffer angezeigt und nicht gewertet. Ein Schuss, der weiter als der Rand neben der Scheibe landet, wird deshalb nicht als Fehlschuss gezählt. Rand und Ein/Aus sind einstellbar (siehe „Zielbereich einstellen“).
+**Zielbereich:** In jedem Programm zählen nur Treffer innerhalb eines Zielbereichs: dem Rechteck um die Ziele (Freies Training), um die vier Eckmarken des Blatts (Distanzsimulation, Fangschuss) bzw. um die Zonen (Reaktion), jeweils mit 25 % Rand. Es ist im Kamerabild gestrichelt eingezeichnet. Treffer weiter außen, zum Beispiel Spiegelungen am Bildrand, werden nur als Testtreffer angezeigt und nicht gewertet. Ein Schuss, der weiter als der Rand neben der Scheibe landet, wird deshalb nicht als Fehlschuss gezählt. Der Zielbereich selbst ist fest; nur die Darstellung des Rahmens ist einstellbar (siehe „Anzeige des Zielbereichsrahmens“).
 
 ## Oberfläche
 
@@ -136,17 +136,21 @@ Programm **Reaktion (Zufalls-Startsignal)** – **nur im Programmfenster (Qt)**,
 
 Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
 
-## Zielbereich einstellen
+## Anzeige des Zielbereichsrahmens
 
-Der gestrichelte Rahmen im Kamerabild (Zielbereich) ist in allen vier Programmen einstellbar: im Programmfenster unter *Einstellungen › Zielbereich*, oder in `data/settings.json` (LaserGun vorher beenden):
+**Sichtbarer Rahmen und aktiver Zielbereich sind zwei verschiedene Dinge.** Der *aktive Zielbereich* ist das berechnete Rechteck (um Ziele, Blatt bzw. Zonen, plus 25 % Rand, mindestens 5 % des Bildes): Nur Treffer darin werden gewertet, Treffer außerhalb (Spiegelungen) sind nur Testtreffer, Fehlschüsse darin zählen wie gewohnt. Dieser Bereich ist fest und nicht einstellbar. Der *sichtbare Rahmen* ist lediglich seine Einzeichnung im Kamerabild. Die Einstellungen unten ändern nur diese Darstellung, in allen vier Programmen gleich. Ist der Rahmen ausgeblendet, gilt der Zielbereich unverändert weiter: Treffer außerhalb werden weiter ignoriert, und Erkennung, Schusszählung und Wertung bleiben gleich.
 
-| Einstellung | Schlüssel | Standard | Bereich | Bedeutung |
-|---|---|---|---|---|
-| Zielbereich verwenden | `area_enabled` | `true` | `true`/`false` | `false`: das ganze Bild zählt, es gibt keinen Rahmen (wie vor 2.3.0) |
-| Rand | `area_margin` | `25` | 0–100 % | Abstand des Rahmens zum Rechteck um die Ziele, das Blatt bzw. die Zonen, in Prozent von dessen Breite und Höhe |
-| Mindestrand | `area_min_margin` | `5` | 0–50 % | Der Rand ist mindestens so groß, in Prozent des Bildes (hilft bei kleinen Zielen) |
+Einstellbar im Programmfenster unter *Einstellungen › Anzeige Zielbereichsrahmen* (die Änderung ist sofort in der Kameravorschau sichtbar und wird gespeichert; „Standard wiederherstellen“ setzt alles zurück) oder in `data/settings.json` (LaserGun vorher beenden):
 
-Das Rechteck liegt im Freien Training um alle markierten Ziele, in Distanzsimulation und Fangschuss um die vier Eckmarken des Blatts und im Reaktionstraining um die Zonen. Ein größerer Rand lässt mehr Schüsse neben dem Ziel als Fehlschuss zählen, lässt aber auch mehr Spiegelungen herein; `area_margin` 0 und `area_min_margin` 0 begrenzen genau auf die Zielgröße. Die Werte gelten ab dem nächsten Start eines Programms (eine laufende Einheit behält ihren Rahmen); ein Reaktionstraining speichert den verwendeten Bereich in seiner Konfiguration. Ungültige Werte in der Datei ersetzt LaserGun beim Start durch die Standardwerte und schreibt eine Warnung ins Protokoll.
+| Einstellung | Schlüssel | Standard | Werte |
+|---|---|---|---|
+| Rahmen anzeigen | `area_frame_show` | `true` | `true`/`false` |
+| Linienfarbe | `area_frame_color` | `"#ffffff"` (weiß) | `"#rrggbb"` |
+| Deckkraft | `area_frame_alpha` | `47` (= Alpha 120 von 255) | 0–100 % |
+| Linienstärke | `area_frame_width` | `1.2` | 0,5–6,0 Bildpunkte |
+| Strichmuster | `area_frame_style` | `"dash"` (gestrichelt) | `solid` durchgezogen · `dash` gestrichelt · `long` lang gestrichelt · `dot` gepunktet |
+
+Die Standardwerte sind die bisherige Darstellung. Über die Oberfläche eingegebene Zahlen werden auf den Bereich begrenzt, ungültige Typen oder Farben lehnt LaserGun ab; ungültige Werte in der Datei ersetzt es beim Start durch die Standardwerte und schreibt eine Warnung ins Protokoll. Der Rahmen erscheint nur im Programmfenster, nicht in der Browser-Ansicht.
 
 ## Empfindlichkeit einstellen
 

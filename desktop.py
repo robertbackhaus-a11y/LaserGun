@@ -333,17 +333,32 @@ def draw_shot(p, r, s, latest, color):
         p.drawEllipse(q, 12, 12)
 
 
+FRAME_DASH = {"solid": None, "dash": [2, 5], "long": [6, 4], "dot": [1, 3]}        # Strichmuster (Vielfache der Linienstärke)
+FRAME_STYLE_NAMES = (("dash", "Gestrichelt"), ("long", "Lang gestrichelt"), ("dot", "Gepunktet"), ("solid", "Durchgezogen"))
+
+
+def frame_pen():
+    """Stift des Zielbereichsrahmens nach den Anzeigeeinstellungen (nur Darstellung). Standard: weiß, 47 % Deckkraft (Alpha 120),
+    1,2 Bildpunkte, Muster [2, 5] – wie vor der Parametrierung."""
+    s = core.settings
+    col = QColor(s.get("area_frame_color", "#ffffff"))
+    if not col.isValid():
+        col = QColor("#ffffff")
+    col.setAlpha(int(round(max(0, min(100, s.get("area_frame_alpha", 47))) * 255 / 100)))
+    return pen(col, float(s.get("area_frame_width", 1.2)), FRAME_DASH.get(s.get("area_frame_style", "dash"), FRAME_DASH["dash"]))
+
+
 def draw_area(p, r, area):
-    """Zielbereich als gestricheltes Rechteck: Treffer außerhalb (Spiegelungen) zählen nicht."""
-    if area:
+    """Zielbereich als Rechteck zeichnen. Nur die Anzeige: Der Bereich selbst (Treffer außerhalb zählen nicht, Spiegelungen) gilt
+    unabhängig davon, ob der Rahmen sichtbar ist."""
+    if area and core.settings.get("area_frame_show", True):
         p.setBrush(Qt.NoBrush)
-        p.setPen(pen(QColor(255, 255, 255, 120), 1.2, [2, 5]))
+        p.setPen(frame_pen())
         p.drawRect(QRectF(qpt(r, area[0], area[1]), qpt(r, area[2], area[3])))
 
 
 def area_of(*point_lists):
-    """Zielbereich nach den aktuellen Einstellungen (Zielbereich-Karte); None = aus oder keine Punkte."""
-    return core.area_for(*(pts for pts in point_lists if len(pts) >= 3))
+    return core.drillmod.hit_area([{"points": pts} for pts in point_lists if len(pts) >= 3])
 
 
 def draw_corners(p, r, corners):
@@ -1624,7 +1639,7 @@ class DrillMode:
                 ys = [y for _, y in z["points"]]
                 p.setFont(mono(11))
                 p.drawText(qpt(r, cx, min(ys)) + QPointF(-4, 16), cls)
-        draw_area(p, r, area_of(*(z["points"] for z in zones)))     # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
+        draw_area(p, r, core.drillmod.hit_area(zones))              # Treffer außerhalb zählen vor dem Signal nicht (Spiegelungen)
         if mode == "drillsetup" and self.cur:
             col = QColor(self.ZCOL[self.cls])
             p.setBrush(Qt.NoBrush)
@@ -2140,22 +2155,31 @@ class Main(QMainWindow):
         L.addWidget(lab("Ohne laufende Session werden Treffer als Test angezeigt – zum Einstellen."))
         L.addWidget(btn("Testtreffer löschen", lambda: post_ui("/api/test/clear")))
         v.addWidget(c)
-        # Zielbereich
-        c, L = card("Zielbereich")
-        L.addWidget(lab("Nur Treffer innerhalb des gestrichelten Rahmens zählen (Spiegelungen außerhalb werden nur angezeigt). "
-                        "Der Rahmen liegt um die Ziele, das Blatt bzw. die Zonen. Änderungen gelten ab dem nächsten Start."))
-        self.zb_on = QCheckBox("Zielbereich verwenden")
-        L.addWidget(self.zb_on)
-        self.zb_margin, self.zb_min = QSpinBox(), QSpinBox()
-        self.zb_margin.setRange(0, core.AREA_MARGIN_MAX)
-        self.zb_min.setRange(0, core.AREA_MIN_MARGIN_MAX)
-        for sp in (self.zb_margin, self.zb_min):
-            sp.setSuffix(" %")
-        L.addLayout(hrow(lab("Rand (Anteil der Größe)"), self.zb_margin, stretch=[1, 0]))
-        L.addLayout(hrow(lab("Mindestrand (Anteil des Bildes)"), self.zb_min, stretch=[1, 0]))
-        self.zb_on.toggled.connect(lambda on: post_ui("/api/settings", {"area_enabled": bool(on)}))
-        self.zb_margin.editingFinished.connect(lambda: post_ui("/api/settings", {"area_margin": self.zb_margin.value()}))
-        self.zb_min.editingFinished.connect(lambda: post_ui("/api/settings", {"area_min_margin": self.zb_min.value()}))
+        # Anzeige des Zielbereichsrahmens
+        c, L = card("Anzeige Zielbereichsrahmen")
+        L.addWidget(lab("Der gestrichelte Rahmen im Kamerabild zeigt den Zielbereich: Treffer außerhalb zählen nicht (Spiegelungen). "
+                        "Hier ändert sich nur die Darstellung. Der Bereich selbst und die Wertung bleiben gleich, auch wenn der Rahmen "
+                        "ausgeblendet ist."))
+        self.fr_show = QCheckBox("Rahmen anzeigen")
+        L.addWidget(self.fr_show)
+        self.fr_color = btn("Farbe …", self.frame_pick)
+        self.fr_alpha, self.fr_width, self.fr_style = QSpinBox(), QDoubleSpinBox(), QComboBox()
+        self.fr_alpha.setRange(0, 100)
+        self.fr_alpha.setSuffix(" %")
+        self.fr_width.setRange(core.FRAME_WIDTH[0], core.FRAME_WIDTH[1])
+        self.fr_width.setSingleStep(0.1)
+        self.fr_width.setDecimals(1)
+        for key, name in FRAME_STYLE_NAMES:
+            self.fr_style.addItem(name, key)
+        L.addLayout(hrow(lab("Linienfarbe"), self.fr_color, stretch=[1, 0]))
+        L.addLayout(hrow(lab("Deckkraft"), self.fr_alpha, stretch=[1, 0]))
+        L.addLayout(hrow(lab("Linienstärke"), self.fr_width, stretch=[1, 0]))
+        L.addLayout(hrow(lab("Strichmuster"), self.fr_style, stretch=[1, 0]))
+        L.addWidget(btn("Standard wiederherstellen", self.frame_reset))
+        self.fr_show.toggled.connect(lambda on: self.frame_set(area_frame_show=bool(on)))
+        self.fr_alpha.valueChanged.connect(lambda v_: self.frame_set(area_frame_alpha=v_))
+        self.fr_width.valueChanged.connect(lambda v_: self.frame_set(area_frame_width=round(v_, 1)))
+        self.fr_style.currentIndexChanged.connect(lambda *_: self.frame_set(area_frame_style=self.fr_style.currentData()))
         v.addWidget(c)
         # Kamera
         c, L = card("Kamera")
@@ -2451,11 +2475,7 @@ class Main(QMainWindow):
         s = st["settings"]
         for sl, key in ((self.thr, "threshold"), (self.area, "min_area"), (self.cd, "cooldown_ms")):
             sl.setValue(int(s[key]))
-        self.zb_on.blockSignals(True)
-        self.zb_on.setChecked(bool(s.get("area_enabled", True)))
-        self.zb_on.blockSignals(False)
-        self.zb_margin.setValue(int(s.get("area_margin", 25)))
-        self.zb_min.setValue(int(s.get("area_min_margin", 5)))
+        self.frame_load(s)
         self.auto.setChecked(bool(s["auto_exposure"]))
         self.exp.setValue(int(s["exposure"]))
         self.gain.setValue(int(s["gain"]))
@@ -2538,6 +2558,39 @@ class Main(QMainWindow):
         v.addWidget(t)
         v.addWidget(btn("In Zwischenablage kopieren", lambda: QApplication.clipboard().setText(t.toPlainText())))
         d.show()
+
+    def frame_set(self, **kw):
+        """Darstellung des Rahmens ändern: sofort gespeichert; die Kameravorschau zeichnet beim nächsten Bild damit."""
+        if getattr(self, "fr_loading", False):
+            return
+        r = post_ui("/api/settings", kw)
+        if r.get("error"):
+            self.frame_load(core.settings)                          # Anzeige auf den gültigen Stand zurücksetzen
+
+    def frame_load(self, s):
+        self.fr_loading = True
+        try:
+            self.fr_show.setChecked(bool(s.get("area_frame_show", True)))
+            self.fr_alpha.setValue(int(s.get("area_frame_alpha", 47)))
+            self.fr_width.setValue(float(s.get("area_frame_width", 1.2)))
+            set_combo(self.fr_style, s.get("area_frame_style", "dash"))
+            col = s.get("area_frame_color", "#ffffff")
+            self.fr_color.setText(f"Farbe … {col}")
+            self.fr_color.setStyleSheet(f"QPushButton {{ border-left: 14px solid {col}; }}")
+        finally:
+            self.fr_loading = False
+
+    def frame_pick(self):
+        col = QColorDialog.getColor(QColor(core.settings.get("area_frame_color", "#ffffff")), self, "Farbe des Zielbereichsrahmens")
+        if col.isValid():
+            self.frame_set(area_frame_color=col.name())
+            self.frame_load(core.settings)
+
+    def frame_reset(self):
+        d = core.DEFAULTS
+        self.frame_set(**{k: d[k] for k in ("area_frame_show", "area_frame_color", "area_frame_alpha", "area_frame_width",
+                                            "area_frame_style")})
+        self.frame_load(core.settings)
 
     def sound_test(self):
         self.sound.play(10)

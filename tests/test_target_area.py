@@ -8,7 +8,7 @@ from unittest import mock
 
 _cwd = os.getcwd()
 try:
-    from PySide6.QtCore import QRectF
+    from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtWidgets import QApplication
     import desktop
@@ -156,111 +156,156 @@ class AreaDrawing(Programs):
         self.assertIsNone(desktop.area_of([[0.1, 0.1], [0.2, 0.2]]))
 
 
-class AreaSettings(Programs):
-    """Der Rand und das Ein-/Ausschalten des Zielbereichs sind Einstellungen (settings.json, /api/settings, Qt-Karte „Zielbereich“)."""
+class FrameSettings(Programs):
+    """Darstellung des Zielbereichsrahmens: Standardwerte, API, Persistenz, ungültige Werte – und keinerlei Einfluss auf die Wertung."""
 
-    def set_area(self, **kw):
+    DEFAULT_LOOK = {"area_frame_show": True, "area_frame_color": "#ffffff", "area_frame_alpha": 47, "area_frame_width": 1.2,
+                    "area_frame_style": "dash"}
+
+    def set_frame(self, **kw):
         code, r = self.jpost("/api/settings", kw)
         self.assertEqual(code, 200, (kw, r))
-        return r
+        return r["settings"]
 
-    def test_defaults(self):
-        self.assertEqual((app.DEFAULTS["area_enabled"], app.DEFAULTS["area_margin"], app.DEFAULTS["area_min_margin"]), (True, 25, 5))
+    def test_defaults_are_the_previous_look(self):
+        for k, v in self.DEFAULT_LOOK.items():
+            self.assertEqual(app.DEFAULTS[k], v, k)
         app.SETTINGS_FILE.write_text("{}", encoding="utf-8")
         s = app.load_settings()
-        self.assertEqual((s["area_enabled"], s["area_margin"], s["area_min_margin"]), (True, 25, 5))     # Installation ohne Eintrag
+        self.assertEqual({k: s[k] for k in self.DEFAULT_LOOK}, self.DEFAULT_LOOK)       # Installation ohne Eintrag
 
-    def test_margin_changes_the_area_of_the_next_unit(self):
-        pts = RING["points"]                                                   # 0,4–0,6 × 0,3–0,7
-        self.assertEqual([round(v, 2) for v in app.area_for(pts)], [0.35, 0.2, 0.65, 0.8])
-        self.set_area(area_margin=50)
-        self.assertEqual([round(v, 2) for v in app.area_for(pts)], [0.3, 0.1, 0.7, 0.9])
-        self.set_area(area_margin=0, area_min_margin=0)
-        self.assertEqual([round(v, 2) for v in app.area_for(pts)], [0.4, 0.3, 0.6, 0.7])          # genau die Zielgröße
-        self.set_area(area_min_margin=10)
-        self.assertEqual([round(v, 2) for v in app.area_for(pts)], [0.3, 0.2, 0.7, 0.8])          # Mindestrand 10 % des Bildes
+    def test_the_computed_area_itself_has_no_settings(self):
+        # Zielbereich (25 % Rand, mindestens 5 % des Bildes) ist fest und nicht einstellbar
+        for key in ("area_enabled", "area_margin", "area_min_margin"):
+            self.assertNotIn(key, app.DEFAULTS)
+        self.assertEqual((drill.AREA_MARGIN, drill.AREA_MIN_MARGIN), (0.25, 0.05))
+        self.set_frame(area_frame_show=False, area_frame_width=5)
+        self.assertEqual([round(v, 2) for v in app._area_of_points(RING["points"])], [0.35, 0.2, 0.65, 0.8])
+        code, r = self.jpost("/api/settings", {"area_margin": 80})
+        self.assertEqual(code, 200)
+        self.assertNotIn("area_margin", r["settings"])                           # unbekannte Schlüssel ändern nichts
 
-    def test_unit_keeps_the_area_it_started_with(self):
-        self.set_area(area_margin=0, area_min_margin=0)
-        self.assertEqual(self.jpost("/api/session/start", {"targets": [RING]})[0], 200)
-        started = app.session["area"]
-        self.set_area(area_margin=100)                                          # gilt erst ab dem nächsten Start
-        self.assertEqual(app.session["area"], started)
-        app.on_hit(0.62, 0.5, 100)                                              # außerhalb des damaligen Rechtecks
-        self.assertEqual(self.state()["hits"], [])
-        self.post("/api/session/stop")
+    @unittest.skipUnless(HAVE_QT, "PySide6 nicht verfügbar")
+    def test_default_pen_equals_the_previous_hard_coded_pen(self):
+        p = desktop.frame_pen()
+        self.assertEqual((p.color().red(), p.color().green(), p.color().blue(), p.color().alpha()), (255, 255, 255, 120))
+        self.assertAlmostEqual(p.widthF(), 1.2)
+        self.assertEqual(list(p.dashPattern()), [2.0, 5.0])
 
-    def test_wider_margin_counts_more_shots_as_misses(self):
-        self.set_area(area_margin=100)
-        self.jpost("/api/session/start", {"targets": [RING]})
-        app.on_hit(0.75, 0.5, 100)                                              # 0,15 neben dem Ziel: bei 100 % Rand noch drin
-        self.assertEqual([(h["target"]) for h in self.state()["hits"]], [None])
-        self.post("/api/session/stop")
+    @unittest.skipUnless(HAVE_QT, "PySide6 nicht verfügbar")
+    def test_changes_are_visible_immediately(self):
+        self.set_frame(area_frame_color="#ff8000", area_frame_alpha=80, area_frame_width=3.5, area_frame_style="dot")
+        p = desktop.frame_pen()
+        self.assertEqual(p.color().name(), "#ff8000")
+        self.assertEqual(p.color().alpha(), 204)
+        self.assertAlmostEqual(p.widthF(), 3.5)
+        self.assertEqual(list(p.dashPattern()), [1.0, 3.0])
+        self.set_frame(area_frame_style="solid")
+        self.assertEqual(desktop.frame_pen().style(), Qt.SolidLine)
+        self.assertEqual(list(desktop.frame_pen().dashPattern()), [])
 
-    def test_switching_the_area_off_counts_everything(self):
-        self.set_area(area_enabled=False)
-        for prog in ("free", "sim", "game"):
-            body = {"free": ("/api/session/start", {"targets": [RING]}), "sim": ("/api/sim/start", SIM),
-                    "game": ("/api/game/start", GAME)}[prog]
-            self.assertEqual(self.jpost(*body)[0], 200)
-            self.assertIsNone((app.session or app.sim or app.gm)["area"], prog)
-            app.on_hit(*FAR, 100)
-            st = self.state()
-            shots = len(st["hits"]) if prog == "free" else len(st["sim" if prog == "sim" else "game"]["shots"])
-            self.assertEqual((shots, st["test_hits"]), (1, []), prog)             # Spiegelung zählt wieder (Bereich aus)
-            self.stop(prog)
+    @unittest.skipUnless(HAVE_QT, "PySide6 nicht verfügbar")
+    def test_switching_the_frame_off_and_on_while_the_preview_runs(self):
+        calls = []
 
-    def test_drill_uses_the_settings_and_stores_the_area(self):
-        self.set_area(area_margin=0, area_min_margin=0)
-        self.assertEqual(self.jpost("/api/drill/start", {"zones": [ZONES[0]], "n": 1})[0], 200)
-        self.assertEqual([round(v, 2) for v in app.dr["cfg"]["area"]], [0.4, 0.4, 0.6, 0.6])
-        self.assertEqual([round(v, 2) for v in app.dr["engine"].area], [0.4, 0.4, 0.6, 0.6])
-        self.assertEqual(storage_cfg_area(app.dr["id"]), app.dr["cfg"]["area"])      # mit der Serie gespeichert
-        self.post("/api/drill/stop")
-        self.set_area(area_enabled=False)
-        self.assertEqual(self.jpost("/api/drill/start", {"zones": [ZONES[0]], "n": 1})[0], 200)
-        self.assertIsNone(app.dr["cfg"]["area"])
-        self.assertIsNone(app.dr["engine"].area)
-        self.post("/api/drill/stop")
+        class Painter:
+            def setBrush(self, *a): calls.append("brush")
+            def setPen(self, *a): calls.append("pen")
+            def drawRect(self, *a): calls.append("rect")
+        r = QRectF(0, 0, 640, 360)
+        area = (0.2, 0.2, 0.8, 0.8)
+        desktop.draw_area(Painter(), r, area)
+        self.assertIn("rect", calls)
+        calls.clear()
+        self.set_frame(area_frame_show=False)
+        desktop.draw_area(Painter(), r, area)
+        self.assertEqual(calls, [])                                              # unsichtbar
+        self.set_frame(area_frame_show=True)
+        desktop.draw_area(Painter(), r, area)
+        self.assertIn("rect", calls)
 
     def test_api_validation(self):
-        self.assertEqual(self.set_area(area_margin=500)["settings"]["area_margin"], app.AREA_MARGIN_MAX)      # wie die anderen Werte begrenzt
-        self.assertEqual(self.set_area(area_margin=-4)["settings"]["area_margin"], 0)
-        self.assertEqual(self.set_area(area_min_margin=99)["settings"]["area_min_margin"], app.AREA_MIN_MARGIN_MAX)
-        for body in ({"area_enabled": "ja"}, {"area_enabled": 1}, {"area_margin": "viel"}, {"area_margin": True},
-                     {"area_min_margin": None}):
+        self.assertEqual(self.set_frame(area_frame_color="#AABBCC")["area_frame_color"], "#aabbcc")
+        self.assertEqual(self.set_frame(area_frame_alpha=500)["area_frame_alpha"], 100)            # Zahlen werden begrenzt
+        self.assertEqual(self.set_frame(area_frame_alpha=-3)["area_frame_alpha"], 0)
+        self.assertEqual(self.set_frame(area_frame_width=99)["area_frame_width"], 6.0)
+        self.assertEqual(self.set_frame(area_frame_width=0.01)["area_frame_width"], 0.5)
+        self.assertEqual(self.set_frame(area_frame_width=2.26)["area_frame_width"], 2.3)
+        before = {k: app.settings[k] for k in self.DEFAULT_LOOK}
+        for body in ({"area_frame_color": "rot"}, {"area_frame_color": "#fff"}, {"area_frame_color": "#gggggg"},
+                     {"area_frame_color": 123}, {"area_frame_color": None}, {"area_frame_style": "wellig"},
+                     {"area_frame_style": 1}, {"area_frame_show": "ja"}, {"area_frame_show": 1}, {"area_frame_alpha": "viel"},
+                     {"area_frame_alpha": True}, {"area_frame_width": None}, {"area_frame_width": "dick"}, {"area_frame_width": False}):
             code, r = self.jpost("/api/settings", body)
             self.assertEqual(code, 400, body)
             self.assertIn("error", r)
+        self.assertEqual({k: app.settings[k] for k in self.DEFAULT_LOOK}, before)   # nichts halb übernommen
 
-    def test_settings_are_saved_and_restored(self):
-        self.set_area(area_enabled=False, area_margin=40, area_min_margin=2)
+    def test_persistence(self):
+        self.set_frame(area_frame_show=False, area_frame_color="#00ff00", area_frame_alpha=10, area_frame_width=4, area_frame_style="long")
         again = app.load_settings()
-        self.assertEqual((again["area_enabled"], again["area_margin"], again["area_min_margin"]), (False, 40, 2))
+        self.assertEqual({k: again[k] for k in self.DEFAULT_LOOK},
+                         {"area_frame_show": False, "area_frame_color": "#00ff00", "area_frame_alpha": 10, "area_frame_width": 4.0,
+                          "area_frame_style": "long"})
 
-    def test_invalid_values_in_the_file_fall_back(self):
-        for key, bad in (("area_margin", -1), ("area_margin", 101), ("area_margin", "x"), ("area_margin", None), ("area_margin", True),
-                         ("area_min_margin", 51), ("area_enabled", "ja"), ("area_enabled", 1)):
+    def test_invalid_values_in_the_file_fall_back_with_a_warning(self):
+        for key, bad in (("area_frame_show", "ja"), ("area_frame_show", 1), ("area_frame_color", "rot"), ("area_frame_color", "#12"),
+                         ("area_frame_color", 5), ("area_frame_alpha", 101), ("area_frame_alpha", -1), ("area_frame_alpha", "x"),
+                         ("area_frame_alpha", True), ("area_frame_alpha", float("nan")), ("area_frame_width", 0.1),
+                         ("area_frame_width", 7), ("area_frame_width", None), ("area_frame_style", "wellig"), ("area_frame_style", None)):
             app.settings[key] = bad
             with self.assertLogs("lasergun.app", "WARNING"):
-                app._sanitize_area_settings()
+                app._sanitize_frame_settings()
             self.assertEqual(app.settings[key], app.DEFAULTS[key], (key, bad))
-        app.settings.update(area_margin=33.4, area_min_margin=7, area_enabled=False)
-        app._sanitize_area_settings()
-        self.assertEqual((app.settings["area_margin"], app.settings["area_min_margin"], app.settings["area_enabled"]), (33, 7, False))
+        app.settings.update(area_frame_color="#ABCDEF", area_frame_alpha=33.6, area_frame_width=2.04, area_frame_show=False,
+                            area_frame_style="dot")
+        app._sanitize_frame_settings()
+        self.assertEqual((app.settings["area_frame_color"], app.settings["area_frame_alpha"], app.settings["area_frame_width"],
+                          app.settings["area_frame_show"], app.settings["area_frame_style"]), ("#abcdef", 34, 2.0, False, "dot"))
 
-    def test_hit_area_function_arguments(self):
-        self.assertEqual([round(v, 3) for v in drill.hit_area([{"points": RING["points"]}], 0.5, 0.0)], [0.3, 0.1, 0.7, 0.9])
-        self.assertEqual(drill.hit_area([{"points": RING["points"]}], 0.0, 0.0), (0.4, 0.3, 0.6, 0.7))
+    def test_hiding_the_frame_changes_nothing_in_detection_counting_or_scoring(self):
+        def run(show):
+            self.set_frame(area_frame_show=show)
+            out = {}
+            self.assertEqual(self.jpost("/api/session/start", {"targets": [RING]})[0], 200)
+            for pos in ((0.5, 0.5), (0.45, 0.5), (0.62, 0.5), FAR, (0.1, 0.1)):         # Treffer, Treffer, Fehlschuss im Rand, 2× außerhalb
+                app.on_hit(*pos, 100)
+            st = self.state()
+            out["free"] = ([(h["target"], h["score"]) for h in st["hits"]], len(st["test_hits"]))
+            self.stop("free")
+            self.assertEqual(self.jpost("/api/sim/start", dict(SIM, n=5))[0], 200)
+            for pos in ((0.5, 0.5), (0.5, 0.52), FAR, (0.1, 0.1), (0.3, 0.5), (0.5, 0.6), (0.5, 0.45)):
+                app.on_hit(*pos, 100)
+            res = self.state()["sim_result"]
+            out["sim"] = ([x["hit"] for x in res["shots"]], res["stats"]["n"], res["stats"]["hits"], len(self.state()["test_hits"]))
+            self.assertEqual(self.jpost("/api/game/start", dict(GAME, n=5))[0], 200)
+            for pos in ((0.5, 0.5), FAR, (0.5, 0.52), (0.1, 0.1), (0.3, 0.5), (0.5, 0.6), (0.5, 0.45)):
+                app.on_hit(*pos, 100)
+            res = self.state()["game_result"]
+            out["game"] = ([x["zone"] for x in res["shots"]], res["stats"]["n"], len(self.state()["test_hits"]))
+            self.assertEqual(self.jpost("/api/drill/start", {"zones": [ZONES[0]], "n": 1})[0], 200)
+            self.assertTrue(self.wait(lambda: app.dr and app.dr["engine"].phase in ("wait", "live")))
+            app.on_hit(*FAR, 100)                                                       # außerhalb: kein Fehlstart
+            self.shoot((0.5, 0.5), 0.1)
+            self.assertTrue(self.wait(lambda: app.dr is None))
+            res = self.state()["drill_result"]
+            out["drill"] = (res["stats"]["early"], res["stats"]["n"], [x["zone"] for x in res["shots"]], res["complete"])
+            return out
 
+        shown, hidden = run(True), run(False)
+        self.assertEqual(shown, hidden)
+        self.assertEqual(hidden["free"][1], 2)                                          # die zwei weit außen bleiben ignoriert
+        self.assertEqual(hidden["drill"][:2], (0, 1))
 
-def storage_cfg_area(did):
-    import storage
-    return storage.drill_get(did)["cfg"]["area"]
+    def test_hiding_the_frame_does_not_touch_the_area_used_by_a_unit(self):
+        self.set_frame(area_frame_show=False)
+        self.jpost("/api/session/start", {"targets": [RING]})
+        self.assertEqual([round(v, 2) for v in app.session["area"]], [0.35, 0.2, 0.65, 0.8])
+        self.post("/api/session/stop")
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 nicht verfügbar")
-class AreaCard(Programs):
+class FrameCard(Programs):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])
@@ -274,30 +319,58 @@ class AreaCard(Programs):
         w.poll()
         return w
 
-    def test_card_shows_the_settings(self):
-        app.settings.update(area_enabled=False, area_margin=40, area_min_margin=2)
+    def test_card_shows_the_defaults(self):
         w = self.make()
-        self.assertEqual((w.zb_on.isChecked(), w.zb_margin.value(), w.zb_min.value()), (False, 40, 2))
+        self.assertEqual((w.fr_show.isChecked(), w.fr_alpha.value(), round(w.fr_width.value(), 1), w.fr_style.currentData()),
+                         (True, 47, 1.2, "dash"))
+        self.assertIn("#ffffff", w.fr_color.text())
 
-    def test_card_changes_the_settings(self):
+    def test_card_shows_saved_values(self):
+        app.settings.update(area_frame_show=False, area_frame_color="#336699", area_frame_alpha=20, area_frame_width=3.0,
+                            area_frame_style="long")
         w = self.make()
-        self.assertEqual((w.zb_on.isChecked(), w.zb_margin.value(), w.zb_min.value()), (True, 25, 5))
-        w.zb_margin.setValue(60)
-        w.zb_margin.editingFinished.emit()
-        w.zb_min.setValue(8)
-        w.zb_min.editingFinished.emit()
-        w.zb_on.setChecked(False)
-        self.assertEqual((app.settings["area_margin"], app.settings["area_min_margin"], app.settings["area_enabled"]), (60, 8, False))
-        w.zb_on.setChecked(True)
-        self.assertTrue(app.settings["area_enabled"])
+        self.assertEqual((w.fr_show.isChecked(), w.fr_alpha.value(), round(w.fr_width.value(), 1), w.fr_style.currentData()),
+                         (False, 20, 3.0, "long"))
+        self.assertIn("#336699", w.fr_color.text())
 
-    def test_overlay_follows_the_settings(self):
+    def test_card_changes_are_saved_and_visible(self):
         w = self.make()
-        pts = [[0.4, 0.3], [0.6, 0.3], [0.5, 0.7]]
-        app.settings.update(area_margin=50, area_min_margin=0)
-        self.assertEqual([round(v, 2) for v in desktop.area_of(pts)], [0.3, 0.1, 0.7, 0.9])
-        app.settings["area_enabled"] = False
-        self.assertIsNone(desktop.area_of(pts))
+        w.fr_width.setValue(4.0)
+        w.fr_alpha.setValue(90)
+        w.fr_style.setCurrentIndex(w.fr_style.findData("dot"))
+        w.fr_show.setChecked(False)
+        self.assertEqual((app.settings["area_frame_width"], app.settings["area_frame_alpha"], app.settings["area_frame_style"],
+                          app.settings["area_frame_show"]), (4.0, 90, "dot", False))
+        self.assertEqual(desktop.frame_pen().style(), Qt.CustomDashLine)
+        self.assertAlmostEqual(desktop.frame_pen().widthF(), 4.0)
+        import json
+        saved = json.loads(app.SETTINGS_FILE.read_text())                           # dauerhaft gespeichert
+        self.assertEqual((saved["area_frame_width"], saved["area_frame_show"], saved["area_frame_style"]), (4.0, False, "dot"))
+
+    def test_color_dialog(self):
+        w = self.make()
+        with mock.patch.object(desktop.QColorDialog, "getColor", return_value=desktop.QColor("#ff0000")):
+            w.frame_pick()
+        self.assertEqual(app.settings["area_frame_color"], "#ff0000")
+        self.assertIn("#ff0000", w.fr_color.text())
+        with mock.patch.object(desktop.QColorDialog, "getColor", return_value=desktop.QColor()):       # abgebrochen
+            w.frame_pick()
+        self.assertEqual(app.settings["area_frame_color"], "#ff0000")
+
+    def test_reset_restores_the_defaults(self):
+        w = self.make()
+        w.fr_width.setValue(5.5)
+        w.fr_show.setChecked(False)
+        w.frame_reset()
+        self.assertEqual({k: app.settings[k] for k in FrameSettings.DEFAULT_LOOK}, FrameSettings.DEFAULT_LOOK)
+        self.assertEqual((w.fr_show.isChecked(), round(w.fr_width.value(), 1)), (True, 1.2))
+
+    def test_a_rejected_change_resets_the_card(self):
+        w = self.make()
+        with mock.patch.object(desktop, "POST", return_value={"error": "abgelehnt"}):
+            w.fr_alpha.setValue(10)
+        self.assertEqual(w.fr_alpha.value(), 47)                                   # zurück auf den gültigen Stand
+        self.assertIn("abgelehnt", w.msg.text())
 
 
 if __name__ == "__main__":
