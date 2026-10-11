@@ -200,7 +200,21 @@ def table(results):
 # ---------------------------------------------------------------------------------------------------------------------
 # Kommandozeile
 # ---------------------------------------------------------------------------------------------------------------------
+def _beep(freq, ms):
+    """Hörbares Signal für den Ablauf der Aufnahme (nur Windows; sonst still)."""
+    try:
+        import winsound
+        winsound.Beep(freq, ms)
+    except Exception:  # noqa: BLE001
+        print("", end="", flush=True)
+
+
 def record_cli(args):
+    if args.beep:
+        _beep(800, 400)                                     # Zeichen: Vorlauf beginnt
+    if args.delay > 0:
+        print(f"Start in {args.delay:.0f} s …", flush=True)
+        time.sleep(args.delay)
     import app                                              # die Kamera der Anwendung: gleiche Einstellungen und Belichtungsvorgaben
     cam = app.cam
     cam.start()
@@ -211,7 +225,7 @@ def record_cli(args):
         print("Kamera startet nicht:", cam.error or "keine Bilder (LaserGun beenden?)")
         cam.stop()
         return 2
-    time.sleep(1.0)                                         # Kamera einschwingen lassen
+    time.sleep(args.settle)                                 # Kamera einschwingen lassen (Auto-Belichtung)
     meta = {"created": time.strftime("%Y-%m-%d %H:%M:%S"), "note": args.note, "shots": args.shots, "version": app.VERSION,
             "python": platform.python_version(), "opencv": cv2.__version__, "platform": platform.platform(),
             "camera": cam.status(), "camera_mode": cam.mode, "requested": list(cam.req),
@@ -220,9 +234,13 @@ def record_cli(args):
             "clock": "t = time.monotonic() beim Lesen des Bildes (cap.read), wall = time.time()"}
     rec = Recorder(args.out, meta)
     cam.frame_tap = rec.add
+    if args.beep:
+        _beep(1200, 300)                                    # Zeichen: Aufnahme läuft, los
     print(f"Aufnahme läuft {args.seconds} s …", flush=True)
     time.sleep(args.seconds)
     cam.frame_tap = None
+    if args.beep:
+        _beep(500, 800)                                     # Zeichen: Aufnahme beendet
     meta["camera_after"] = cam.status()
     rec.meta.update(meta)
     n = rec.close()
@@ -251,6 +269,9 @@ def main(argv=None):
     r.add_argument("--seconds", type=float, default=20.0)
     r.add_argument("--out", required=True)
     r.add_argument("--note", default="")
+    r.add_argument("--beep", action="store_true", help="Signaltöne: Vorlauf beginnt (tief), Aufnahme läuft (hoch), Ende (lang)")
+    r.add_argument("--delay", type=float, default=0.0, help="Sekunden warten, bevor die Kamera startet (Raum verlassen)")
+    r.add_argument("--settle", type=float, default=1.0, help="Sekunden Einschwingzeit der Kamera vor der Aufnahme (nicht aufgezeichnet)")
     r.add_argument("--shots", type=int, default=None, help="Anzahl bekannter Laserpulse in dieser Aufnahme")
     p = sub.add_parser("replay")
     p.add_argument("dir")
