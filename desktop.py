@@ -44,16 +44,88 @@ import app as core  # noqa: E402
 _client = core.app.test_client()
 
 
+LAST_API_ERROR = ""        # Meldung der letzten fehlgeschlagenen Anfrage von GET/GETL/GETD ("" = letzte Anfrage in Ordnung)
+UI_NOTIFY = None           # wird vom Hauptfenster gesetzt: Fehlermeldung kurz in der Statusleiste anzeigen
+HTTP_TEXT = {400: "Die Anfrage wurde abgelehnt.", 403: "Nicht erlaubt.", 404: "Nicht gefunden.", 409: "Das ist gerade nicht möglich (läuft bereits).",
+             415: "Die Anfrage wurde abgelehnt."}
+
+
+def _api(method, path, body=None):
+    """Anfrage an die Anwendung stellen. Rückgabe (JSON oder None, Fehlermeldung oder ""). Wirft nie: Eine nicht erreichbare oder
+    fehlerhafte Antwort (HTTP 4xx/5xx, kein JSON) wird zu einer verständlichen Meldung statt zu einer Ausnahme in der Oberfläche."""
+    try:
+        r = _client.open(path, method=method, json=body if method == "POST" else None)
+        code = r.status_code
+        try:
+            data = r.get_json(silent=True)
+        except Exception:  # noqa: BLE001
+            data = None
+    except Exception as e:  # noqa: BLE001
+        core.log.warning("API %s %s: %s", method, path, e)
+        return None, "Der Anwendungsdienst antwortet nicht."
+    if code >= 400:
+        msg = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(msg, str) or not msg:
+            msg = HTTP_TEXT.get(code) or f"Der Anwendungsdienst meldet einen Fehler (HTTP {code}, Details im Protokoll)."
+        return data if isinstance(data, dict) else None, msg
+    return data, ""
+
+
 def GET(path):
-    return _client.get(path).get_json(silent=True)
+    """JSON der Antwort oder None, wenn die Anfrage fehlschlug (dann steht der Grund in LAST_API_ERROR)."""
+    global LAST_API_ERROR
+    data, err = _api("GET", path)
+    if not err and data is None:
+        err = "Leere oder unlesbare Antwort des Anwendungsdienstes."
+    LAST_API_ERROR = err
+    return None if err else data
+
+
+def GETL(path):
+    """Liste aus der Antwort; bei Fehler oder falschem Typ eine leere Liste (Grund in LAST_API_ERROR)."""
+    global LAST_API_ERROR
+    data = GET(path)
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        LAST_API_ERROR = "Unerwartete Antwort des Anwendungsdienstes."
+        return []
+    return data
+
+
+def GETD(path):
+    """Objekt (dict) aus der Antwort oder None."""
+    global LAST_API_ERROR
+    data = GET(path)
+    if data is not None and not isinstance(data, dict):
+        LAST_API_ERROR = "Unerwartete Antwort des Anwendungsdienstes."
+        return None
+    return data
 
 
 def POST(path, body=None):
-    return _client.post(path, json=body or {}).get_json(silent=True) or {}
+    """Objekt der Antwort; bei Fehler {"error": Meldung}. Eine erfolgreiche Antwort ohne Inhalt ergibt {}."""
+    data, err = _api("POST", path, body or {})
+    if err:
+        return {"error": err}
+    if data is None:
+        return {}
+    return data if isinstance(data, dict) else {"error": "Unerwartete Antwort des Anwendungsdienstes."}
 
 
 def DELETE(path):
-    return _client.delete(path).get_json(silent=True) or {}
+    data, err = _api("DELETE", path)
+    if err:
+        return {"error": err}
+    return data if isinstance(data, dict) else {}
+
+
+def post_ui(path, body=None):
+    """POST für Knöpfe ohne eigene Anzeige: Fehler erscheinen kurz in der Statusleiste."""
+    r = POST(path, body)
+    if r.get("error") and UI_NOTIFY:
+        UI_NOTIFY(r["error"])
+    return r
 
 
 def RAW(path):
@@ -474,7 +546,7 @@ class FreeMode:
         L.addWidget(self.per)
         self.shots = lab("", "shots")
         L.addWidget(self.shots)
-        L.addWidget(btn("Letzten Treffer löschen", lambda: POST("/api/hit/delete_last")))
+        L.addWidget(btn("Letzten Treffer löschen", lambda: post_ui("/api/hit/delete_last")))
         L.addWidget(btn("Session beenden", self.stop, primary=True))
         # Ergebnis
         self.res, L = card("Ergebnis")
@@ -513,6 +585,10 @@ class FreeMode:
         if len(self.cur) < 3:
             return len(self.cur) == 0
         t = POST("/api/fit", {"kind": self.kind.currentData(), "points": self.cur, "outer": self.outer.value()})
+        if t.get("error") or not isinstance(t.get("points"), list) or "kind" not in t:
+            self.err.setText(t.get("error") or "Unvollständige Antwort des Anwendungsdienstes.")      # Ziel nicht übernommen, Punkte bleiben
+            return False
+        self.err.setText("")
         self.targets.append(t)
         self.cur = []
         self.refresh()
@@ -532,9 +608,9 @@ class FreeMode:
         self.refresh()
 
     def load_last(self):
-        self.targets = GET("/api/targets/last") or []
+        self.targets = [t for t in GETL("/api/targets/last") if isinstance(t, dict)]
         self.cur = []
-        self.err.setText("" if self.targets else "Keine gespeicherten Ziele.")
+        self.err.setText(LAST_API_ERROR if LAST_API_ERROR else "" if self.targets else "Keine gespeicherten Ziele.")
         self.refresh()
 
     def clear(self):
@@ -545,7 +621,8 @@ class FreeMode:
         if self.cur and len(self.cur) < 3:
             self.err.setText("Aktuelles Ziel hat < 3 Punkte.")
             return
-        self.finish_current()
+        if not self.finish_current():
+            return
         r = POST("/api/session/start", {"targets": self.targets, "note": self.note.text()})
         if r.get("error"):
             self.err.setText(r["error"])
@@ -576,9 +653,11 @@ class FreeMode:
 
     def stop(self):
         r = POST("/api/session/stop")
-        if r.get("error"):
+        s = r.get("summary")
+        if r.get("error") or not isinstance(s, dict) or not all(k in s for k in ("total", "shots", "avg", "started")) \
+                or not isinstance(r.get("targets"), list):
+            self.w.notify(r.get("error") or "Unvollständige Antwort beim Beenden der Session.")
             return
-        s = r["summary"]
         self.r_total.setText(str(s["total"]))
         self.r_shots.setText(str(s["shots"]))
         self.r_avg.setText(str(s["avg"] if s["avg"] is not None else "–"))
@@ -589,9 +668,11 @@ class FreeMode:
 
     def again(self):
         r = POST("/api/session/start", {"targets": self.targets, "note": self.note.text()})
-        if not r.get("error"):
-            self.w.last_hit = 0
-            self.w.set_mode("run")
+        if r.get("error"):
+            self.w.notify(r["error"])
+            return
+        self.w.last_hit = 0
+        self.w.set_mode("run")
 
     def new(self):
         self.targets, self.cur = [], []
@@ -667,8 +748,8 @@ class SimMode:
                                                          kv(L, "Treffpunktlage"), kv(L, "Ø Abweichung"))
         self.s_shots = lab("", "shots")
         L.addWidget(self.s_shots)
-        L.addWidget(btn("Letzten Schuss löschen", lambda: POST("/api/hit/delete_last")))
-        L.addWidget(btn("Serie abbrechen", lambda: POST("/api/sim/stop"), primary=True))
+        L.addWidget(btn("Letzten Schuss löschen", lambda: post_ui("/api/hit/delete_last")))
+        L.addWidget(btn("Serie abbrechen", lambda: post_ui("/api/sim/stop"), primary=True))
         # Ergebnis
         self.res, L = card("Serienergebnis")
         self.r_title = lab()
@@ -725,7 +806,10 @@ class SimMode:
         self.stage.blockSignals(False)
 
     def load_rec(self):
-        r = GET(f"/api/sim/recommend?sim={self.sim.currentData()}")
+        r = GETD(f"/api/sim/recommend?sim={self.sim.currentData()}")
+        if not r or "stage" not in r or "text" not in r:
+            self.err.setText(LAST_API_ERROR or "Empfehlung nicht verfügbar.")
+            return
         self.rec_stage = r["stage"]
         self.rec.setText("★ " + r["text"])
         self.stage_options()
@@ -770,8 +854,8 @@ class SimMode:
                 k.setText("–")
             return
         r = POST("/api/sim/preview", self.body())
-        if not r.get("ok"):
-            self.err.setText(r.get("error", ""))
+        if not r.get("ok") or "geom" not in r or "check" not in r:
+            self.err.setText(r.get("error") or "Unvollständige Antwort des Anwendungsdienstes.")
             self.geom = None
             self.bstart.setEnabled(False)
             return
@@ -840,7 +924,7 @@ class SimMode:
         self.start(r["cfg"]["stage"] if r else None)
 
     def back(self):
-        POST("/api/sim/result/clear")
+        post_ui("/api/sim/result/clear")
         self.w.set_mode("simsetup")
         self.load_rec()
 
@@ -953,8 +1037,8 @@ class GameMode:
         L.addWidget(self.g_last)
         self.g_shots = lab("", "shots")
         L.addWidget(self.g_shots)
-        L.addWidget(btn("Letzten Schuss löschen", lambda: POST("/api/hit/delete_last")))
-        L.addWidget(btn("Serie abbrechen", lambda: POST("/api/game/stop"), primary=True))
+        L.addWidget(btn("Letzten Schuss löschen", lambda: post_ui("/api/hit/delete_last")))
+        L.addWidget(btn("Serie abbrechen", lambda: post_ui("/api/game/stop"), primary=True))
         # Ergebnis
         self.res, L = card("Ergebnis")
         self.r_title = lab()
@@ -1029,8 +1113,10 @@ class GameMode:
     def style_save(self):
         self.style.update(line_w=self.w_line.value(), ov_w=self.w_ov.value(), fill_on=self.fill_on.isChecked())
         r = POST("/api/game/style", self.style)
-        if r.get("ok"):
+        if r.get("ok") and isinstance(r.get("style"), dict):
             self.style_load(r["style"])
+        elif r.get("error"):
+            self.w.notify(r["error"])
 
     def style_reset(self):
         self.style = dict(self.cfg["style"])
@@ -1050,7 +1136,8 @@ class GameMode:
                         for z in ex["zones"] if z[0] != "C")
         self.tip.setText(" ".join(ex["tip"]) + "<br>" + zs)
         want = self.sim_wanted if self.sim_wanted is not None else (self.sim.currentData() or 10)
-        opts = GET(f"/api/game/options?ex={self.ex()}&real={self.real.currentData()}") or []
+        opts = [o for o in GETL(f"/api/game/options?ex={self.ex()}&real={self.real.currentData()}")
+                if isinstance(o, dict) and "sim" in o and "eff" in o]
         self.eff = {o["sim"]: o["eff"] for o in opts}
         self.sim.blockSignals(True)
         self.sim.clear()
@@ -1103,8 +1190,8 @@ class GameMode:
             self.k_apx.setText("–")
             return
         r = POST("/api/game/preview", self.body())
-        if not r.get("ok"):
-            self.err.setText(r.get("error", ""))
+        if not r.get("ok") or "geom" not in r or "check" not in r:
+            self.err.setText(r.get("error") or "Unvollständige Antwort des Anwendungsdienstes.")
             self.geom = None
             self.bstart.setEnabled(False)
             return
@@ -1169,11 +1256,11 @@ class GameMode:
         self.r_adv.setText("★ " + r["advice"])
 
     def again(self):
-        POST("/api/game/result/clear")
+        post_ui("/api/game/result/clear")
         self.start()
 
     def back(self):
-        POST("/api/game/result/clear")
+        post_ui("/api/game/result/clear")
         self.w.set_mode("gamesetup")
         self.options()
 
@@ -1406,7 +1493,7 @@ class DrillMode:
     def test_beep(self):
         r = POST("/api/drill/beep")
         self.err.setText(r.get("error", ""))
-        if r.get("ok"):
+        if r.get("ok") and all(k in r for k in ("audio", "latency_ms", "uncertainty_ms")):
             self.timing.setText(f"Ton: {r['audio']} · Ausgabelatenz {r['latency_ms']} ms · geschätzte Unsicherheit des "
                                 f"Startzeitpunkts ± {r['uncertainty_ms']} ms (Schätzwert, nicht gemessen)"
                                 + ("" if r["audio"] == "präzise" else " – sounddevice fehlt, Systemplayer mit geschätzter Latenz"))
@@ -1424,14 +1511,14 @@ class DrillMode:
         self.w.set_mode("drillrun")
 
     def stop(self):
-        POST("/api/drill/stop")
+        post_ui("/api/drill/stop")
 
     def again(self):
-        POST("/api/drill/result/clear")
+        post_ui("/api/drill/result/clear")
         self.start()
 
     def back(self):
-        POST("/api/drill/result/clear")
+        post_ui("/api/drill/result/clear")
         self.w.set_mode("drillsetup")
         self.refresh()
 
@@ -1648,7 +1735,10 @@ class History(QDialog):
         self.resize(1100, 720)
         tabs = QTabWidget()
         lay = QVBoxLayout(self)
+        self.load_msg = lab("", "err")
+        lay.addWidget(self.load_msg)
         lay.addWidget(tabs)
+        self._errs = []
         # Sessions
         w1 = QWidget()
         h = QHBoxLayout(w1)
@@ -1701,13 +1791,38 @@ class History(QDialog):
         tabs.addTab(w4, "Reaktion")
         self.reload()
 
+    def lst(self, path):
+        """Liste für den Verlauf laden; ein Fehler wird gesammelt und oben angezeigt statt eine leere Liste still zu zeigen."""
+        rows = GETL(path)
+        if LAST_API_ERROR:
+            self._errs.append(LAST_API_ERROR)
+        return [r for r in rows if isinstance(r, dict)]
+
+    def section(self, what, fn):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            core.log.exception("Verlauf: %s lässt sich nicht anzeigen", what)
+            self._errs.append(f"{what}: unerwartete Daten")
+
     def reload(self):
-        self.sessions = GET("/api/sessions") or []
+        self._errs = []
+        self.section("Sessions", self.reload_sessions)
+        self.section("Distanzsimulation", self.reload_sims)
+        self.section("Fangschuss", self.reload_games)
+        self.section("Reaktion", self.reload_drill)
+        self.load_msg.setText(("Der Verlauf konnte nicht vollständig geladen werden: " + "; ".join(dict.fromkeys(self._errs)))
+                              if self._errs else "")
+
+    def reload_sessions(self):
+        self.sessions = self.lst("/api/sessions")
         fill(self.t_sess, [[fdate(s["started"]), s["note"] or "", s["n_targets"], s["shots"], s["total"],
                             s["avg"] if s["avg"] is not None else "–"] for s in self.sessions])
         self.chart.pts = [s for s in reversed(self.sessions) if s["avg"] is not None]
         self.chart.update()
-        self.sims = GET("/api/sim/series") or []
+
+    def reload_sims(self):
+        self.sims = self.lst("/api/sim/series")
         fill(self.t_sim, [[fdate(s["started"]), f"{s['real_m']:g}→{s['sim_m']:g} m", f"{s['stage'] + 1} · Ø {s['d_sim'] / 10:g} cm",
                            f"{s['n_hits']}/{s['n_shots']}" + ("" if s["complete"] else " (abgebr.)"),
                            f"{round(s['n_hits'] / s['n_shots'] * 100)} %" if s["n_shots"] else "–",
@@ -1715,9 +1830,14 @@ class History(QDialog):
                            if s.get("tendency") else "–", f"{s['mean_dev']} mm" if s["mean_dev"] is not None else "–"]
                           for s in self.sims])
         dists = sorted({s["sim_m"] for s in self.sims if s["complete"]})
-        self.sim_recs.setText("\n".join(f"{d:g} m: {GET(f'/api/sim/recommend?sim={d}')['text']}" for d in dists)
-                              or "Noch keine abgeschlossenen Serien.")
-        self.games = GET("/api/game/series") or []
+        lines = []
+        for d in dists:
+            r = GETD(f"/api/sim/recommend?sim={d}")
+            lines.append(f"{d:g} m: " + (r["text"] if r and isinstance(r.get("text"), str) else "Empfehlung nicht verfügbar."))
+        self.sim_recs.setText("\n".join(lines) or "Noch keine abgeschlossenen Serien.")
+
+    def reload_games(self):
+        self.games = self.lst("/api/game/series")
         ex = core.wild.config()["exercises"]
         title = lambda e: ex.get(e, {}).get("title", e)  # noqa: E731
         fill(self.t_gm, [[fdate(s["started"]), title(s["exercise"]), f"{s['real_m']:g}→{s['sim_m']:g} m",
@@ -1735,7 +1855,6 @@ class History(QDialog):
                 b[3] += s["n_a"] + s["n_b"]
         self.gm_sum.setText("\n".join(f"{title(e)}: {b[0]} Serien · A {round(b[2] / b[1] * 100)} % · tödlich {round(b[3] / b[1] * 100)} %"
                                       for e, b in by.items()) or "Noch keine abgeschlossenen Serien.")
-        self.reload_drill()
 
     @staticmethod
     def dsec(v):
@@ -1743,7 +1862,7 @@ class History(QDialog):
 
     def reload_drill(self):
         sec = self.dsec
-        self.drills = GET("/api/drill/series") or []
+        self.drills = self.lst("/api/drill/series")
         fill(self.t_dr, [[fdate(s["started"]), f"{s['distance']:g} m", f"{s['n_shots']}/{s['n_planned']}"
                           + ("" if s["complete"] else " (abgebr.)"), sec(s["mean_rt"]), sec(s["best_rt"]),
                           sec(s["median_rt"]), sec(s["mean_total"]),
@@ -1763,9 +1882,9 @@ class History(QDialog):
         i = self.t_dr.currentRow()
         if not (0 <= i < len(self.drills)):
             return
-        d = GET(f"/api/drill/series/{self.drills[i]['id']}")
-        if not d or not d.get("shots"):
-            self.dr_detail.setText("")
+        d = GETD(f"/api/drill/series/{self.drills[i]['id']}")
+        if not d or not isinstance(d.get("shots"), list) or not isinstance(d.get("cfg"), dict):
+            self.dr_detail.setText(("Serie konnte nicht geladen werden: " + LAST_API_ERROR) if LAST_API_ERROR else "")
             return
         pen = d["cfg"].get("pen", {})
         rows = []
@@ -1790,17 +1909,33 @@ class History(QDialog):
             if not confirm_delete(self, "Serie löschen",
                                   f"Diese Serie wirklich löschen?\n\n{what}\n\nAlle Schüsse der Serie werden endgültig gelöscht."):
                 return
-            DELETE(f"/api/drill/series/{s['id']}")
-            self.reload_drill()
+            r = DELETE(f"/api/drill/series/{s['id']}")
+            self.reload()
+            self.deleted(r)
+
+    def deleted(self, r):
+        """Ergebnis eines Löschens: ein Fehler (zum Beispiel „läuft noch“, Datenbank) wird oben angezeigt."""
+        if r.get("error"):
+            self.load_msg.setText("Löschen nicht möglich: " + r["error"])
 
     def show_session(self):
         i = self.t_sess.currentRow()
         if not (0 <= i < len(self.sessions)):
             return
         sid = self.sessions[i]["id"]
-        sess = GET(f"/api/sessions/{sid}")
-        r = RAW(f"/snapshot/{sid}")
-        img = QImage.fromData(r.data) if r.status_code == 200 else None
+        sess = GETD(f"/api/sessions/{sid}")
+        if not sess or not isinstance(sess.get("summary"), dict) or "started" not in sess:
+            self.snap.sess = None
+            self.snap.img = None
+            self.snap.update()
+            self.d_info.setText("Session konnte nicht geladen werden" + (f": {LAST_API_ERROR}" if LAST_API_ERROR else "."))
+            self.cur_sid = None
+            return
+        try:
+            r = RAW(f"/snapshot/{sid}")
+            img = QImage.fromData(r.data) if r.status_code == 200 else None
+        except Exception:  # noqa: BLE001
+            img = None
         self.snap.img = img if img and not img.isNull() else None
         self.snap.sess = sess
         self.snap.update()
@@ -1821,11 +1956,12 @@ class History(QDialog):
         if not confirm_delete(self, "Session löschen",
                               f"Diese Session wirklich löschen?\n\n{what}\n\nAlle Treffer der Session werden endgültig gelöscht."):
             return
-        DELETE(f"/api/sessions/{sid}")
+        r = DELETE(f"/api/sessions/{sid}")
         self.cur_sid, self.snap.sess = None, None
         self.snap.update()
         self.d_info.setText("")
         self.reload()
+        self.deleted(r)
 
     def del_sim(self):
         i = self.t_sim.currentRow()
@@ -1837,8 +1973,9 @@ class History(QDialog):
             if not confirm_delete(self, "Serie löschen",
                                   f"Diese Serie wirklich löschen?\n\n{what}\n\nAlle Schüsse der Serie werden endgültig gelöscht."):
                 return
-            DELETE(f"/api/sim/series/{s['id']}")
+            r = DELETE(f"/api/sim/series/{s['id']}")
             self.reload()
+            self.deleted(r)
 
     def del_game(self):
         i = self.t_gm.currentRow()
@@ -1851,8 +1988,9 @@ class History(QDialog):
             if not confirm_delete(self, "Serie löschen",
                                   f"Diese Serie wirklich löschen?\n\n{what}\n\nAlle Schüsse der Serie werden endgültig gelöscht."):
                 return
-            DELETE(f"/api/game/series/{s['id']}")
+            r = DELETE(f"/api/game/series/{s['id']}")
             self.reload()
+            self.deleted(r)
 
 
 # ---------------------------------------------------------------------------
@@ -1900,6 +2038,15 @@ class Main(QMainWindow):
         self.setCentralWidget(split)
         self.cam_info = QLabel()
         self.statusBar().addWidget(self.cam_info, 1)
+        self.msg = QLabel()                                    # kurze Fehlermeldungen (zum Beispiel einer Aktion ohne eigene Anzeige)
+        self.msg.setStyleSheet(f"color:{C['acc']}")
+        self.statusBar().addPermanentWidget(self.msg)
+        self.store_info = QLabel()                             # Speicherwarnung der Anwendung
+        self.store_info.setStyleSheet(f"color:{C['acc']}")
+        self.statusBar().addPermanentWidget(self.store_info)
+        self.api_fail = 0
+        global UI_NOTIFY
+        UI_NOTIFY = self.notify
         self.set_mode("setup")
         # Tasten für das Reaktionstraining; nur in dessen Modi aktiv (set_mode), damit Leertaste/Enter sonst unverändert bleiben
         self.keys = {}
@@ -1963,14 +2110,14 @@ class Main(QMainWindow):
             L.addLayout(hrow(lab(txt), k, stretch=[1, 0]))
             L.addWidget(sl)
             sl.valueChanged.connect(lambda val, k=k: k.setText(str(val)))
-            sl.sliderReleased.connect(lambda sl=sl, key=key: POST("/api/settings", {key: sl.value()}))
+            sl.sliderReleased.connect(lambda sl=sl, key=key: post_ui("/api/settings", {key: sl.value()}))
         self.k_noise = kv(L, "Rauschen / letzter Peak")
         self.snd = QCheckBox("Ton bei Treffer")
         self.snd.setChecked(True)
         self.snd.toggled.connect(lambda on: setattr(self.sound, "enabled", on))
         L.addLayout(hrow(self.snd, btn("Ton testen", self.sound_test), stretch=[1, 0]))
         L.addWidget(lab("Ohne laufende Session werden Treffer als Test angezeigt – zum Einstellen."))
-        L.addWidget(btn("Testtreffer löschen", lambda: POST("/api/test/clear")))
+        L.addWidget(btn("Testtreffer löschen", lambda: post_ui("/api/test/clear")))
         v.addWidget(c)
         # Kamera
         c, L = card("Kamera")
@@ -2117,18 +2264,49 @@ class Main(QMainWindow):
         else:
             self.free.overlay(p, r, m, st)
 
+    def notify(self, text, seconds=10):
+        """Kurze Fehlermeldung in der Statusleiste; verschwindet nach einigen Sekunden von selbst."""
+        self.msg.setText("⚠ " + text)
+        self.msg.setToolTip(text)
+        QTimer.singleShot(int(seconds * 1000), lambda t=text: self.msg.setText("") if self.msg.toolTip() == t else None)
+
     # --- Polling -----------------------------------------------------------
+    STATE_KEYS = ("session", "hits", "test_hits", "sim", "sim_result", "game", "game_result", "camera", "settings", "camctl", "access")
+
+    def api_down(self, text):
+        """Zustand nicht lesbar: letzte gültige Anzeige bleibt, die Meldung steht in der Statusleiste; die nächste gute Antwort
+        stellt alles wieder her."""
+        self.api_fail += 1
+        if self.api_fail in (1, 50) or self.api_fail % 500 == 0:
+            core.log.warning("Zustand nicht lesbar (%d× in Folge): %s", self.api_fail, text)
+        self.cam_info.setText(f"⚠ {text}")
+        self.cam_info.setStyleSheet(f"color:{C['acc']}")
+
     def poll(self):
         if SHOW.is_set():
             SHOW.clear()
             self.showNormal()
             self.raise_()
             self.activateWindow()
-        try:
-            st = GET("/api/state")
-        except Exception as e:  # noqa: BLE001
-            core.log.warning("state: %s", e)
+        st = GETD("/api/state")
+        if st is None:
+            self.api_down(LAST_API_ERROR or "Der Anwendungsdienst antwortet nicht.")
             return
+        missing = [k for k in self.STATE_KEYS if k not in st]
+        if missing:
+            self.api_down("Unvollständige Antwort des Anwendungsdienstes (" + ", ".join(missing[:3]) + " fehlt).")
+            return
+        prev = self.state
+        try:
+            self.apply_state(st)
+        except Exception:  # noqa: BLE001
+            self.state = prev                                                  # ein unbrauchbarer Zustand darf nicht stehen bleiben
+            core.log.exception("Zustand lässt sich nicht anzeigen")
+            self.api_down("Der Zustand lässt sich nicht anzeigen (Details im Protokoll).")
+            return
+        self.api_fail = 0
+
+    def apply_state(self, st):
         self.state = st
         if not self.loaded:
             self.load_settings(st)
@@ -2160,6 +2338,9 @@ class Main(QMainWindow):
             self.exp_msg.setObjectName("err" if st["expo"]["ok"] is False else "hint")
             self.exp_msg.setStyleSheet(f"color:{C['acc'] if st['expo']['ok'] is False else C['dim']}")
         self.update_net(st.get("net"))
+        warn = st.get("storage")
+        self.store_info.setText("⚠ Speichern fehlgeschlagen" if warn else "")
+        self.store_info.setToolTip(warn.get("error", "") if isinstance(warn, dict) else "")
         m = self.mode
         if m == "run":
             if not st["session"]:
@@ -2254,7 +2435,7 @@ class Main(QMainWindow):
     # --- Kamera ------------------------------------------------------------
     def load_cams(self):
         s = (self.state or {}).get("settings", core.settings)
-        self.cams = GET("/api/cameras") or []
+        self.cams = [d for d in GETL("/api/cameras") if isinstance(d, dict) and {"index", "name", "uid"} <= set(d)]
         self.cam_sel.clear()
         if self.cams:
             for d in self.cams:
@@ -2303,7 +2484,12 @@ class Main(QMainWindow):
         d.setWindowTitle("LaserGun – Diagnose")
         d.resize(900, 600)
         v = QVBoxLayout(d)
-        t = QPlainTextEdit(RAW("/diag").get_data(as_text=True))
+        try:
+            r = RAW("/diag")
+            text = r.get_data(as_text=True) if r.status_code == 200 else f"Diagnose nicht verfügbar (HTTP {r.status_code})."
+        except Exception as e:  # noqa: BLE001
+            text = f"Diagnose nicht verfügbar ({type(e).__name__})."
+        t = QPlainTextEdit(text)
         t.setReadOnly(True)
         t.setFont(mono(10, False))
         v.addWidget(t)
@@ -2322,7 +2508,9 @@ class Main(QMainWindow):
             self.net_urls.setText(r["error"])
             return
         self.web.bind(bool(core.settings.get("net_enabled")))
-        self.update_net(GET("/api/state").get("net"))
+        st = GETD("/api/state")
+        if st is not None:
+            self.update_net(st.get("net"))
 
     def net_toggle(self, on):
         self.net_post({"enabled": on})
@@ -2345,7 +2533,11 @@ class Main(QMainWindow):
 
     # --- Sonstiges ---------------------------------------------------------
     def open_pdf(self, path, name):
-        r = RAW(path)
+        try:
+            r = RAW(path)
+        except Exception as e:  # noqa: BLE001
+            self.notify(f"PDF nicht verfügbar ({type(e).__name__}).")
+            return
         if r.status_code != 200:
             self.stage_hint.setText(r.get_data(as_text=True)[:200])
             return
