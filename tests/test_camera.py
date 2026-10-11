@@ -15,6 +15,9 @@ import numpy as np
 import camera
 
 W, H = 128, 72
+MJPG = camera.cv2.VideoWriter_fourcc(*"MJPG")
+YUY2 = camera.cv2.VideoWriter_fourcc(*"YUY2")
+P = camera.cv2
 
 
 def blank():
@@ -39,10 +42,16 @@ def wait_for(pred, timeout=3.0, step=0.005):
 class World:
     """Gemeinsamer Zustand aller Mock-Kameras eines Tests (Zählung, Konkurrenz, Skript)."""
 
-    def __init__(self, opens=True, reads=None, release_raises=False):
+    def __init__(self, opens=True, reads=None, release_raises=False, dshow="order", get_raises=None):
         self.opens = opens                     # bool oder Funktion (Instanznummer) -> bool
         self.reads = reads                     # Funktion (Instanz, Lesenummer) -> (ok, frame) oder wirft
         self.release_raises = release_raises   # release() wirft nach dem Freigeben einen Fehler
+        # Verhalten des Treibers beim Aushandeln des Formats (cap.set() meldet immer True):
+        #   "order"  – MJPG nur, wenn das Format NACH Breite/Höhe gesetzt wurde (die gemessene USB-Kamera)
+        #   "legacy" – MJPG nur, wenn das Format VOR Breite/Höhe gesetzt wurde
+        #   "always" – MJPG, sobald es gesetzt wurde      "never" – nie MJPG (nur YUY2)
+        self.dshow = dshow
+        self.get_raises = get_raises           # Funktion (Instanznummer) -> bool: get() wirft
         self.instances = []
         self.open_now = 0
         self.max_open = 0
@@ -60,6 +69,7 @@ class World:
                     world.open_times.append(time.monotonic())
                     ok = world.opens(self.n) if callable(world.opens) else world.opens
                     self.index, self.backend, self._open, self.released, self.reads_done = index, backend, ok, False, 0
+                    self.calls, self.gets = [], 0
                     if ok:
                         world.open_now += 1
                         world.max_open = max(world.max_open, world.open_now)
@@ -67,8 +77,36 @@ class World:
             def isOpened(self):
                 return self._open and not self.released
 
-            def set(self, *a):
-                return True
+            def set(self, prop, value):
+                self.calls.append((prop, value))
+                return True                                      # wie DirectShow: auch bei Misserfolg True
+
+            def get(self, prop):
+                self.gets += 1
+                if world.get_raises and world.get_raises(self.n):
+                    raise RuntimeError("get kaputt")
+                last = {p: v for p, v in self.calls}
+                if prop == camera.cv2.CAP_PROP_FOURCC:
+                    return MJPG if self._mjpg() else YUY2
+                if prop == camera.cv2.CAP_PROP_FRAME_WIDTH:
+                    return last.get(prop, 640)
+                if prop == camera.cv2.CAP_PROP_FRAME_HEIGHT:
+                    return last.get(prop, 480)
+                if prop == camera.cv2.CAP_PROP_FPS:
+                    return last.get(prop, 0)
+                return 0
+
+            def _mjpg(self):
+                props = [p for p, _ in self.calls]
+                fc = max((i for i, p in enumerate(props) if p == camera.cv2.CAP_PROP_FOURCC), default=None)
+                size = max((i for i, p in enumerate(props) if p in (camera.cv2.CAP_PROP_FRAME_WIDTH, camera.cv2.CAP_PROP_FRAME_HEIGHT)), default=None)
+                if fc is None or world.dshow == "never":
+                    return False
+                if world.dshow == "always":
+                    return True
+                if world.dshow == "order":
+                    return size is None or fc > size
+                return size is None or fc < size                  # "legacy"
 
             def release(self):
                 with world.lock:
@@ -251,6 +289,163 @@ class FailureHandling(CameraCase):
             cam.start()
             self.assertTrue(wait_for(lambda: len(world.instances) >= 2 and cam.ok, timeout=3))
         self.assertIn("Freigabe der Kamera fehlgeschlagen", "\n".join(logs.output))
+
+
+class InitOrder(CameraCase):
+    """Windows/DirectShow: Auflösung vor Format, Rückprüfung, genau ein Ersatzversuch (gemessen: sonst 4,2 statt 30 fps)."""
+
+    def run_camera(self, world, platform="win32", **kw):
+        cam = self.make(world, **kw)
+        p = mock.patch.object(camera.sys, "platform", platform)
+        p.start()
+        self.addCleanup(p.stop)
+        return cam
+
+    def settle(self, cam, world, n=1):
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok and len(world.instances) >= n and cam.mode is not None, timeout=3))
+
+    def test_windows_sets_size_and_rate_before_the_format(self):
+        world = World()
+        cam = self.run_camera(world)
+        with self.assertLogs("lasergun.cam", "INFO") as logs:
+            self.settle(cam, world)
+        self.assertEqual(world.instances[0].calls,
+                         [(P.CAP_PROP_FRAME_WIDTH, W), (P.CAP_PROP_FRAME_HEIGHT, H), (P.CAP_PROP_FPS, 30), (P.CAP_PROP_FOURCC, MJPG)])
+        self.assertEqual(len(world.instances), 1)
+        text = "\n".join(logs.output)
+        self.assertIn("Versuch 1 (Breite→Höhe→Bildrate→MJPG)", text)
+        self.assertIn("ausgehandelt MJPG 128x72@30 → MJPG erreicht", text)
+
+    def test_negotiated_values_are_read_back_and_published(self):
+        world = World()
+        cam = self.run_camera(world)
+        self.settle(cam, world)
+        self.assertEqual({k: cam.mode[k] for k in ("ok", "fourcc", "w", "h", "fps", "reihenfolge")},
+                         {"ok": True, "fourcc": "MJPG", "w": W, "h": H, "fps": 30.0, "reihenfolge": "Breite→Höhe→Bildrate→MJPG"})
+        self.assertEqual(len(cam.mode["attempts"]), 1)
+        self.assertGreaterEqual(world.instances[0].gets, 4)                   # Format, Breite, Höhe, Bildrate
+
+    def test_set_return_values_do_not_count_as_success(self):
+        world = World(dshow="never")                                          # set() meldet True, Format bleibt YUY2
+        cam = self.run_camera(world)
+        with self.assertLogs("lasergun.cam", "WARNING"):
+            self.settle(cam, world, n=2)
+        self.assertFalse(cam.mode["ok"])
+        self.assertEqual(cam.mode["fourcc"], "YUY2")
+
+    def test_exactly_one_alternative_attempt_with_the_previous_order(self):
+        world = World(dshow="legacy")                                         # Kamera, die das Format zuerst braucht
+        cam = self.run_camera(world)
+        with self.assertLogs("lasergun.cam", "INFO") as logs:
+            self.settle(cam, world, n=2)
+        time.sleep(0.1)
+        self.assertEqual(len(world.instances), 2)                             # kein dritter Versuch
+        first, second = world.instances
+        self.assertEqual([p for p, _ in first.calls], [P.CAP_PROP_FRAME_WIDTH, P.CAP_PROP_FRAME_HEIGHT, P.CAP_PROP_FPS, P.CAP_PROP_FOURCC])
+        self.assertEqual([p for p, _ in second.calls], [P.CAP_PROP_FOURCC, P.CAP_PROP_FPS, P.CAP_PROP_FRAME_WIDTH, P.CAP_PROP_FRAME_HEIGHT])
+        self.assertTrue(first.released)                                       # Gerät vor dem zweiten Versuch frei
+        self.assertEqual(world.max_open, 1)                                   # nie zwei Handles gleichzeitig
+        self.assertTrue(cam.mode["ok"])
+        self.assertEqual([a["mjpg"] for a in cam.mode["attempts"]], [False, True])
+        text = "\n".join(logs.output)
+        self.assertIn("Versuch 1 (Breite→Höhe→Bildrate→MJPG)", text)
+        self.assertIn("MJPG nicht erreicht", text)
+        self.assertIn("Versuch 2 (MJPG→Bildrate→Breite→Höhe)", text)
+        self.assertIn("MJPG erreicht", text)
+
+    def test_camera_without_mjpg_keeps_running_with_a_clear_diagnosis(self):
+        world = World(dshow="never")
+        cam = self.run_camera(world)
+        with self.assertLogs("lasergun.cam", "WARNING") as logs, mock.patch("builtins.print") as pr:
+            self.settle(cam, world, n=2)
+            time.sleep(0.1)
+        self.assertEqual(len(world.instances), 2)                             # genau zwei Versuche, keine Schleife
+        self.assertTrue(cam.ok)                                               # Fallback-Betrieb wie bisher
+        self.assertIsNotNone(cam.get_frame())
+        self.assertEqual(cam.mode["ok"], False)
+        self.assertEqual(len(cam.mode["attempts"]), 2)
+        text = "\n".join(logs.output)
+        self.assertIn("liefert kein MJPG, sondern YUY2", text)
+        self.assertIn("anderen USB-Port", text)
+        self.assertTrue(any("liefert kein MJPG" in str(c) for c in pr.call_args_list))
+        self.assertEqual(world.instances[0].released, True)
+        self.assertEqual(world.max_open, 1)
+
+    def test_reopen_failure_in_second_attempt_releases_and_retries(self):
+        # Instanzen 1 und 2 (Wiederöffnen für Versuch 2, inklusive Standard-Backend) scheitern; danach klappt es wieder
+        world = World(dshow="legacy", opens=lambda n: n not in (1, 2))
+        cam = self.run_camera(world)
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok and len(world.instances) >= 5, timeout=4))
+        self.assertTrue(world.instances[0].released)
+        self.assertEqual(world.max_open, 1)
+        cam.stop()
+        self.assertEqual(world.open_now, 0)                                   # nichts bleibt offen
+
+    def test_console_that_cannot_print_the_warning_does_not_break_the_camera(self):
+        world = World(dshow="never")
+        cam = self.run_camera(world)
+        err = UnicodeEncodeError("cp850", "x", 0, 1, "kein Zeichen")
+        with self.assertLogs("lasergun.cam", "WARNING") as logs, mock.patch("builtins.print", side_effect=err):
+            self.settle(cam, world, n=2)
+        self.assertTrue(cam.ok)
+        self.assertEqual(cam.crashes, 0)
+        self.assertIn("liefert kein MJPG", "\n".join(logs.output))
+
+    def test_error_while_reading_back_releases_the_device_and_recovers(self):
+        world = World(get_raises=lambda n: n == 0)
+        cam = self.run_camera(world)
+        with self.assertLogs("lasergun.cam", "ERROR") as logs:
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.ok and len(world.instances) >= 2, timeout=3))
+        self.assertTrue(world.instances[0].released)
+        self.assertIn("unerwarteter Fehler", "\n".join(logs.output))
+        self.assertEqual(world.max_open, 1)
+
+    def test_linux_is_unchanged(self):
+        world = World()
+        cam = self.run_camera(world, platform="linux")
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok))
+        inst = world.instances[0]
+        self.assertEqual([p for p, _ in inst.calls], [P.CAP_PROP_FOURCC, P.CAP_PROP_FPS, P.CAP_PROP_FRAME_WIDTH, P.CAP_PROP_FRAME_HEIGHT])
+        self.assertEqual(inst.gets, 0)                                        # keine Rückprüfung, kein Zusatzversuch
+        self.assertIsNone(cam.mode)
+        self.assertEqual(len(world.instances), 1)
+
+    def test_macos_is_unchanged(self):
+        world = World()
+        cam = self.run_camera(world, platform="darwin")
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok))
+        inst = world.instances[0]
+        self.assertEqual([p for p, _ in inst.calls], [P.CAP_PROP_FRAME_WIDTH, P.CAP_PROP_FRAME_HEIGHT])
+        self.assertEqual(inst.gets, 0)
+        self.assertIsNone(cam.mode)
+
+    def test_status_structure_is_unchanged(self):
+        world = World()
+        cam = self.run_camera(world)
+        self.settle(cam, world)
+        self.assertEqual(set(cam.status()), {"ok", "error", "fps", "noise", "last_peak", "w", "h", "index", "reconnects", "device"})
+
+
+class DiagnosisPage(unittest.TestCase):
+    def test_diag_shows_the_camera_mode(self):
+        import app
+        from tests.apicase import ApiCase  # noqa: F401  (stellt dieselbe Umgebung sicher)
+        c = app.app.test_client()
+        old = app.cam.mode
+        try:
+            app.cam.mode = None
+            self.assertIn("Kameramodus: nicht ermittelt", c.get("/diag").get_data(as_text=True))
+            app.cam.mode = {"ok": False, "fourcc": "YUY2", "w": 1280, "h": 720, "fps": 30.0}
+            text = c.get("/diag").get_data(as_text=True)
+            self.assertIn("Kameramodus:", text)
+            self.assertIn('"fourcc": "YUY2"', text)
+        finally:
+            app.cam.mode = old
 
 
 class StopTimeout(CameraCase):

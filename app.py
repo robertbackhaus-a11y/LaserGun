@@ -988,6 +988,7 @@ def diag():
         abort(403)
     lines = [f"LaserGun {VERSION} · {platform.platform()} · Python {platform.python_version()} · OpenCV {cv2.__version__}",
              f"Kamera: {json.dumps(cam.status(), ensure_ascii=False)}",
+             f"Kameramodus: {json.dumps(cam.mode, ensure_ascii=False) if cam.mode else 'nicht ermittelt (nur Windows/DirectShow)'}",
              f"Geräte: {json.dumps(camdev.list_devices(), ensure_ascii=False)}",
              f"Belichtung: {json.dumps(EXPO, ensure_ascii=False)} · Steuerung {camctl.tool()}",
              "Einstellungen: " + json.dumps({k: settings.get(k) for k in ("camera_index", "camera_name", "uvc_device",

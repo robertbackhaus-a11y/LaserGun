@@ -50,6 +50,7 @@ class Camera:
         self.crash_backoff = (1.0, 30.0)  # nach unerwartetem Fehler: 1 s, verdoppelt sich je Fehlversuch, höchstens 30 s
         self.stable_s = 10.0            # so lange muss ein Durchlauf fehlerfrei laufen, damit die Wartezeit zurückgesetzt wird
         self.crashes = 0                # Anzahl unerwarteter Fehler im Kamera-Thread (Diagnose)
+        self.mode = None                # ausgehandelter Kameramodus (nur Windows), für /diag und das Protokoll
 
     # --- Steuerung -------------------------------------------------------
     def start(self):
@@ -113,15 +114,15 @@ class Camera:
         else:
             backend = cv2.CAP_V4L2
         t0 = time.time()
-        cap = cv2.VideoCapture(self.index, backend)
+        self.mode = None
+        cap = self._open_capture(backend)
         try:
-            if not cap.isOpened():
-                cap.release()
-                cap = cv2.VideoCapture(self.index)
             log.info("Öffne Kamera %s (%s): %s in %.2fs", self.index, self.device or "?",
                      "ok" if cap.isOpened() else "FEHLER", time.time() - t0)
             if not cap.isOpened():
                 return cap
+            if sys.platform.startswith("win"):
+                return self._configure_windows(cap, backend)
             w, h, fps = self.req
             if sys.platform != "darwin":
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -133,6 +134,75 @@ class Camera:
         except Exception:
             self._release(cap)                  # Gerät nicht belegt lassen, wenn die Konfiguration scheitert
             raise
+
+    def _open_capture(self, backend):
+        cap = cv2.VideoCapture(self.index, backend)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(self.index)
+        return cap
+
+    # Windows/DirectShow: Wird das Format (MJPG) vor der Auflösung gesetzt, handelt der Treiber unkomprimiertes YUY2 aus
+    # (gemessen mit einer USB-Kamera: 1280×720 nur 4,2 fps statt 30 fps), obwohl cap.set() jedes Mal True meldet.
+    # Deshalb: Breite, Höhe, Bildrate, zuletzt MJPG – und danach den ausgehandelten Modus zurücklesen.
+    WIN_ORDERS = (("Breite", "Höhe", "Bildrate", "MJPG"),            # Versuch 1
+                  ("MJPG", "Bildrate", "Breite", "Höhe"))            # Versuch 2: bisherige Reihenfolge (bis 2.0.1)
+
+    def _apply_order(self, cap, order):
+        w, h, fps = self.req
+        steps = {"Breite": (cv2.CAP_PROP_FRAME_WIDTH, w), "Höhe": (cv2.CAP_PROP_FRAME_HEIGHT, h),
+                 "Bildrate": (cv2.CAP_PROP_FPS, fps), "MJPG": (cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))}
+        for name in order:
+            cap.set(*steps[name])           # Rückgabewert bewusst nicht ausgewertet: meldet auch bei Misserfolg True
+
+    @staticmethod
+    def _negotiated(cap):
+        code = int(cap.get(cv2.CAP_PROP_FOURCC) or 0)
+        fourcc = "".join(chr((code >> (8 * i)) & 0xFF) for i in range(4)) if code > 0 else "?"
+        if not fourcc.isprintable() or not fourcc.strip("?"):
+            fourcc = "?"
+        return {"fourcc": fourcc, "w": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0),
+                "h": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0), "fps": round(float(cap.get(cv2.CAP_PROP_FPS) or 0), 1)}
+
+    def _configure_windows(self, cap, backend):
+        w, h, fps = self.req
+        attempts = []
+        for n, order in enumerate(self.WIN_ORDERS, start=1):
+            if n > 1:                        # genau ein weiterer Versuch, mit frisch geöffnetem Gerät
+                self._release(cap)
+                cap = self._open_capture(backend)
+                if not cap.isOpened():
+                    log.warning("Kamera %s lässt sich für Versuch %d nicht erneut öffnen", self.index, n)
+                    self.mode = {"ok": False, "attempts": attempts, "note": "erneutes Öffnen fehlgeschlagen"}
+                    return cap
+            try:
+                self._apply_order(cap, order)
+                got = self._negotiated(cap)
+            except Exception:
+                self._release(cap)
+                raise
+            reached = got["fourcc"] == "MJPG"
+            attempts.append({"versuch": n, "reihenfolge": "→".join(order), "ausgehandelt": got, "mjpg": reached})
+            log.info("Kamera-Initialisierung, Versuch %d (%s): angefordert MJPG %dx%d@%d → ausgehandelt %s %dx%d@%g → %s",
+                     n, "→".join(order), w, h, fps, got["fourcc"], got["w"], got["h"], got["fps"],
+                     "MJPG erreicht" if reached else "MJPG nicht erreicht")
+            if reached:
+                self.mode = {"ok": True, **got, "reihenfolge": "→".join(order), "attempts": attempts}
+                if (got["w"], got["h"]) != (w, h):
+                    log.warning("Kamera liefert %dx%d statt der angeforderten %dx%d", got["w"], got["h"], w, h)
+                return cap
+        got = attempts[-1]["ausgehandelt"]
+        self.mode = {"ok": False, **got, "reihenfolge": attempts[-1]["reihenfolge"], "attempts": attempts}
+        msg = (f"Kamera {self.index} liefert kein MJPG, sondern {got['fourcc']} {got['w']}x{got['h']} (gemeldet {got['fps']:g} fps). "
+               "Unkomprimierte Bilder in dieser Auflösung sind über USB oft stark gebremst (wenige Bilder pro Sekunde); "
+               "Treffer können dadurch übersehen werden. Abhilfe: anderen USB-Port (möglichst USB 3, kein Hub) oder "
+               "eine MJPG-fähige Kamera verwenden. Die Kamera läuft weiter im bisherigen Modus.")
+        log.warning(msg)
+        try:
+            print("WARNUNG:", msg)
+        except (UnicodeEncodeError, OSError):       # Konsole kann die Zeichen nicht ausgeben; die Meldung steht im Protokoll
+            pass
+        return cap
 
     @staticmethod
     def _release(cap):
