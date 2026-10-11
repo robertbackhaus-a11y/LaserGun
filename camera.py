@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Kamera-Thread + Laser-Erkennung (macOS AVFoundation / Windows DirectShow / Linux V4L2).
 
-Erkennung: Rot-Dominanz (R - max(G,B)), positive Differenz zum Vorframe,
-Schwelle -> größter Blob -> intensitätsgewichteter Schwerpunkt.
+Erkennung (Detector): Rot-Dominanz (R - max(G,B)), positive Differenz zum Vorframe, Schwelle -> Blob -> intensitätsgewichteter
+Schwerpunkt. Seit 2.2.0 zusätzlich (Modus "robust"): nur punktförmige Blobs (Größe relativ zur Bildfläche, kompakt, isoliert)
+und ein Helligkeitspfad für gesättigte, nahezu weiße Laserpunkte. Modus "classic" ist die Erkennung aus 2.1.0.
 """
 import logging
 import sys
@@ -44,9 +45,139 @@ class FpsMeter:
         return (len(self._t) - 1) / span if span > 0 else 0.0
 
 
+DETECTORS = ("robust", "classic")
+# Kriterien des Modus "robust" (alle relativ zur Bildgröße, damit sie für 640×480 bis 1920×1080 gelten)
+MAX_BLOB_FRACTION = 0.003       # ein Laserpunkt ist höchstens 0,3 % der Bildfläche groß (1280×720: ca. 2800 Pixel)
+MIN_MAX_BLOB = 64               # …mindestens aber 64 Pixel (sehr kleine Bilder)
+MIN_FILL = 0.35                 # Fläche / Umgebungsrechteck: Punkte sind kompakt, Kanten und Linien nicht
+MAX_ASPECT = 4.0                # längste / kürzeste Seite des Umgebungsrechtecks
+ISOLATION = 0.5                 # Änderung im Umfeld des Blobs höchstens so stark wie diese Schwellenfraktion
+SATURATED = 235                 # Helligkeitspfad: der Blob muss im Kern (nahezu) gesättigt sein
+LIGHT_JUMP = 2.0                # springt die mittlere Bildhelligkeit um so viele Stufen, ist es ein Lichtwechsel, kein Laserpunkt
+                                # (ein Laserpunkt ändert den Mittelwert um höchstens ca. 0,1 Stufen, ein Lichtschalter um viele)
+
+
+class Detector:
+    """Trefferfindung aus aufeinanderfolgenden Bildern. Ohne Kamera und Thread aufrufbar (Tests).
+
+    mode "classic": Verhalten von 2.0.x/2.1.0 – größter Blob der Rot-Differenz.
+    mode "robust":  wie classic, aber Blobs müssen punktförmig sein (kein großflächiger Bewegungs-/Lichtwechsel); gibt es
+                    keinen roten Treffer, wird ein neu aufleuchtender, gesättigter Lichtpunkt über den lokalen
+                    Helligkeitsanstieg gesucht (Laserpunkt, der im Bild nahezu weiß erscheint)."""
+
+    def __init__(self, mode="robust"):
+        self.mode = mode if mode in DETECTORS else "robust"
+        self.reset()
+
+    def reset(self):
+        self._red = None
+        self._val = None
+        self._mean = None
+        self.rejected = None            # (Grund, Fläche, Breite, Höhe) des zuletzt verworfenen Kandidaten im letzten Bild
+
+    def step(self, frame, threshold, min_area, armed=True):
+        """Ein Bild auswerten. Rückgabe (peak, hit): peak = größter Rot-Anstieg (None beim ersten Bild), hit = (x, y, peak)
+        in Pixeln oder None. `armed` False (Sperrzeit läuft): es wird nichts gemeldet, der Zustand aber fortgeschrieben."""
+        h, w = frame.shape[:2]
+        self.rejected = None
+        b, g, r = cv2.split(frame)
+        red = cv2.GaussianBlur(cv2.subtract(r, cv2.max(g, b)), (3, 3), 0)
+        robust = self.mode == "robust"
+        raw = cv2.max(cv2.max(b, g), r) if robust else None
+        val = cv2.GaussianBlur(raw, (3, 3), 0) if robust else None
+        prev_red, prev_val, prev_mean = self._red, self._val, self._mean
+        self._red, self._val = red, val
+        self._mean = float(cv2.mean(raw)[0]) if robust else None
+        if prev_red is None or prev_red.shape != red.shape:
+            return None, None
+        diff = cv2.subtract(red, prev_red)              # nur neu auftauchendes Rot
+        peak = int(diff.max())
+        if not armed:
+            return peak, None
+        if robust and prev_mean is not None and abs(self._mean - prev_mean) >= LIGHT_JUMP:
+            if peak >= threshold:
+                self.rejected = (f"Lichtwechsel (Mittelwert {self._mean - prev_mean:+.1f})", 0, 0, 0)
+            return peak, None                           # Licht an/aus, Autobelichtung, großer Gegenstand: kein Treffer in diesem Bild
+        hit = None
+        if peak >= threshold:
+            hit = self._blob(diff, threshold, min_area, w, h, diff) if robust else self._classic(diff, threshold, min_area)
+        if hit is None and robust and prev_val is not None and prev_val.shape == val.shape:
+            dv = cv2.subtract(val, prev_val)            # neu auftauchende Helligkeit (weiß oder farbig)
+            if int(dv.max()) >= threshold:
+                k = max(15, int(0.05 * w)) | 1          # Umgebung: globale und großflächige Änderungen herausrechnen
+                local = cv2.subtract(dv, cv2.blur(dv, (k, k)))
+                hit = self._blob(local, threshold, min_area, w, h, dv, sat=raw)
+        return peak, hit
+
+    @staticmethod
+    def _centroid(score, labels, stats, cents, i):
+        x, y, bw, bh = (int(v) for v in stats[i, :4])
+        roi = score[y:y + bh, x:x + bw].astype(np.float32) * (labels[y:y + bh, x:x + bw] == i)
+        m = roi.sum()
+        if m > 0:
+            ys, xs = np.mgrid[0:bh, 0:bw]
+            return x + (roi * xs).sum() / m, y + (roi * ys).sum() / m
+        return cents[i]
+
+    @staticmethod
+    def _filled(sel, area):
+        """Fläche des Blobs einschließlich innerer Löcher."""
+        cnts, _ = cv2.findContours(sel.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cnts:
+            return area
+        filled = np.zeros(sel.shape, np.uint8)
+        cv2.drawContours(filled, cnts, -1, 1, thickness=-1)
+        return max(area, int(filled.sum()))
+
+    def _classic(self, diff, threshold, min_area):
+        _, mask = cv2.threshold(diff, threshold - 1, 255, cv2.THRESH_BINARY)
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if n <= 1:
+            return None
+        i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        if stats[i, cv2.CC_STAT_AREA] < min_area:
+            return None
+        cx, cy = self._centroid(diff, labels, stats, cents, i)
+        return float(cx), float(cy), int(diff.max())
+
+    def _blob(self, score, threshold, min_area, w, h, around, sat=None):
+        """Größter punktförmiger Blob von `score`. `around` ist die ungefilterte Änderung für die Isolationsprüfung."""
+        _, mask = cv2.threshold(score, threshold - 1, 255, cv2.THRESH_BINARY)
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if n <= 1:
+            return None
+        max_area = max(MIN_MAX_BLOB, MAX_BLOB_FRACTION * w * h)
+        for i in 1 + np.argsort(-stats[1:, cv2.CC_STAT_AREA], kind="stable"):
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            if area < min_area:
+                break                                   # absteigend sortiert: alle weiteren sind kleiner
+            x, y, bw, bh = (int(v) for v in stats[i, :4])
+            sel = labels[y:y + bh, x:x + bw] == i
+            full = self._filled(sel, area)              # Löcher zählen mit: ein gesättigter Kern lässt nur einen Ring übrig
+            reason = ("zu groß" if full > max_area else "zu zerfranst" if full < MIN_FILL * bw * bh
+                      else "zu länglich" if max(bw, bh) > MAX_ASPECT * min(bw, bh) else None)
+            if reason:
+                self.rejected = (reason, area, bw, bh)
+                continue                                # kein Laserpunkt
+            pad = max(3, bw, bh)
+            y0, y1, x0, x1 = max(0, y - pad), min(h, y + bh + pad), max(0, x - pad), min(w, x + bw + pad)
+            outer = (y1 - y0) * (x1 - x0) - bw * bh
+            ring = int(around[y0:y1, x0:x1].sum(dtype=np.int64)) - int(around[y:y + bh, x:x + bw].sum(dtype=np.int64))
+            if outer > 0 and ring / outer >= ISOLATION * threshold:
+                self.rejected = ("Umgebung ändert sich auch", area, bw, bh)
+                continue                                # Blob sitzt in/an einer ausgedehnten Bildänderung
+            if sat is not None and int(sat[y:y + bh, x:x + bw][sel].max()) < SATURATED:
+                self.rejected = ("nicht gesättigt", area, bw, bh)
+                continue                                # Helligkeitspfad: nur gesättigte Punkte
+            cx, cy = self._centroid(score, labels, stats, cents, i)
+            return float(cx), float(cy), int(score[y:y + bh, x:x + bw][sel].max())
+        return None
+
+
 class Camera:
-    def __init__(self, index=0, width=1280, height=720, fps=30, on_hit=None, on_open=None, resolver=None):
+    def __init__(self, index=0, width=1280, height=720, fps=30, on_hit=None, on_open=None, resolver=None, detector="robust"):
         self.index = int(index)
+        self.detector = Detector(detector)
         self.resolver = resolver    # liefert vor jedem Öffnen den aktuellen Index (Gerät per Name)
         self.device = ""            # Name des geöffneten Geräts (falls bekannt)
         self.req = (width, height, fps)
@@ -371,9 +502,11 @@ class Camera:
 
     def _loop(self, cap, stop):
         """Bildschleife. Rückgabe True = Stream hängt (Neuverbindung nötig), False = gestoppt."""
-        prev, last_hit = None, 0.0
+        last_hit = 0.0
+        self._reject_log = 0.0
         last_ok = time.time()
         self._meter.reset()
+        self.detector.reset()
         while not stop.is_set():
             if self._props:
                 with self._lock:
@@ -391,21 +524,22 @@ class Camera:
             self.fps = self._meter.fps()
             h, w = frame.shape[:2]
             self.size = (w, h)
-            b, g, r = cv2.split(frame)
-            red = cv2.GaussianBlur(cv2.subtract(r, cv2.max(g, b)), (3, 3), 0)
-            hit = False
-            if prev is not None and prev.shape == red.shape:
-                diff = cv2.subtract(red, prev)          # nur neu auftauchendes Rot
-                peak = int(diff.max())
-                now = time.time()
-                if peak >= self.threshold and now - last_hit >= self.cooldown:
-                    hit = self._detect(diff, peak, w, h)
-                    if hit:
-                        last_hit = now
-                if not hit:
-                    self._peaks.append(peak)
-                    self.noise = int(np.percentile(self._peaks, 95))
-            prev = red
+            now = time.time()
+            peak, found = self.detector.step(frame, self.threshold, self.min_area, now - last_hit >= self.cooldown)
+            if found:
+                last_hit = now
+                self._report(found, w, h)
+            elif peak is not None:
+                if now - self._reject_log >= 2.0 and (self.detector.rejected or peak >= self.threshold):
+                    self._reject_log = now
+                    if self.detector.rejected:
+                        why, area, bw, bh = self.detector.rejected
+                        log.info("Kandidat verworfen: %s (Fläche %d, %d×%d, Peak %d, Bild %dx%d)", why, area, bw, bh, peak, w, h)
+                    else:
+                        log.info("Rotanstieg ohne Treffer (Peak %d, Schwelle %d): Bereich kleiner als die Mindestgröße %d",
+                                 peak, self.threshold, self.min_area)
+                self._peaks.append(peak)
+                self.noise = int(np.percentile(self._peaks, 95))
 
             ok2, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
             with self._lock:
@@ -414,26 +548,11 @@ class Camera:
                     self._jpeg = jpg.tobytes()
         return False
 
-    def _detect(self, diff, peak, w, h):
-        _, mask = cv2.threshold(diff, self.threshold - 1, 255, cv2.THRESH_BINARY)
-        n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
-        if n <= 1:
-            return False
-        i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        if stats[i, cv2.CC_STAT_AREA] < self.min_area:
-            return False
-        x, y, bw, bh = (int(v) for v in stats[i, :4])
-        roi = diff[y:y + bh, x:x + bw].astype(np.float32) * (labels[y:y + bh, x:x + bw] == i)
-        m = roi.sum()
-        if m > 0:
-            ys, xs = np.mgrid[0:bh, 0:bw]
-            cx, cy = x + (roi * xs).sum() / m, y + (roi * ys).sum() / m
-        else:
-            cx, cy = cents[i]
-        self.last_peak = peak
+    def _report(self, found, w, h):
+        cx, cy, hit_peak = found
+        self.last_peak = hit_peak
         if self.on_hit:
             try:
-                self.on_hit(float(cx) / w, float(cy) / h, peak)
+                self.on_hit(float(cx) / w, float(cy) / h, hit_peak)
             except Exception:  # noqa: BLE001
                 log.exception("on_hit-Fehler (Treffer bei %.4f|%.4f nicht verarbeitet)", float(cx) / w, float(cy) / h)
-        return True
