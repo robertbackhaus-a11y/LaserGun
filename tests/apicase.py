@@ -22,6 +22,8 @@ def reset_app_state():
         app.dr_result = None
         app._storage_error = None
         app._epoch_t = 0.0
+        app._closing = False
+        app._journal.clear()
         app.hits.clear()
         app.test_hits.clear()
         app._seq = 0
@@ -37,6 +39,7 @@ class ApiCase(unittest.TestCase):
         self._db, storage.DB = storage.DB, self.dir / "t.db"
         storage.init()
         self._sf, app.SETTINGS_FILE = app.SETTINGS_FILE, self.dir / "settings.json"
+        self._rec, app.RECOVERY_FILE = app.RECOVERY_FILE, self.dir / "unsaved.json"
         self._snap, app.SNAP = app.SNAP, self.dir / "snaps"
         app.SNAP.mkdir()
         self._frame = app.cam._frame
@@ -50,6 +53,7 @@ class ApiCase(unittest.TestCase):
         storage.DB = self._db
         app.SETTINGS_FILE = self._sf
         app.SNAP = self._snap
+        app.RECOVERY_FILE = self._rec
         shutil.rmtree(self.dir, ignore_errors=True)
 
     # --- Hilfen -----------------------------------------------------------------

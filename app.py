@@ -36,6 +36,7 @@ from werkzeug.exceptions import HTTPException, InternalServerError
 
 import circles
 import audio
+import recovery
 import drill as drillmod
 import game as wild
 import storage
@@ -323,7 +324,11 @@ gm_result = None
 dr = None          # laufendes Reaktionstraining {"id", "cfg", "engine", "shots"}
 dr_result = None
 _epoch_t = 0.0     # time.monotonic() des letzten Starts/Endes einer Einheit: Treffer, deren Bild davor liegt, gehören nicht mehr dazu
-_storage_error = None   # {"error", "ts"}: letzter Speicherfehler während einer Einheit; bis zum nächsten erfolgreichen Start sichtbar
+_storage_error = None   # {"error", "ts"}: letzter Speicherfehler während einer Einheit; besteht, bis alles nachgespeichert ist
+_journal = []           # Einheiten (laufende und beendete mit Ungespeichertem), siehe _journal_add; nur mit lock verändern
+_closing = False        # Programmende läuft: keine neuen Treffer mehr verarbeiten
+RECOVERY_FILE = DATA / "unsaved.json"
+_recovery_t = 0.0       # Zeitpunkt der letzten Wiederherstellungsdatei (Drosselung bei vielen Fehlern)
 
 
 def _mark_epoch():
@@ -340,17 +345,147 @@ def _outside(area, nx, ny):
     return bool(area) and not (area[0] <= nx <= area[2] and area[1] <= ny <= area[3])
 
 
+def _note_failure(fn):
+    global _storage_error
+    log.exception("Speichern fehlgeschlagen (%s)", getattr(fn, "__name__", fn))
+    _storage_error = {"error": "Speichern fehlgeschlagen – Ergebnisse sind nur im Programm, noch nicht in der Datenbank. "
+                               "„Erneut speichern“ versucht es noch einmal; beim Beenden werden sie notfalls in einer "
+                               "Wiederherstellungsdatei gesichert.", "ts": time.time()}
+    _write_recovery(throttle=True)
+
+
 def _stored(fn, *args, default=None):
     """Datenbankzugriff während einer laufenden Einheit. Ein Fehler wird protokolliert und gemeldet (``storage`` im Zustand),
-    bricht die Einheit aber nicht ab und lässt keinen halb beendeten Zustand zurück: Die Daten bleiben im Speicher sichtbar."""
-    global _storage_error
+    bricht die Einheit aber nicht ab und lässt keinen halb beendeten Zustand zurück: Die Daten bleiben im Programm sichtbar und
+    im Journal (siehe _flush_locked), bis sie gespeichert sind."""
     try:
         return fn(*args)
     except sqlite3.Error:
-        log.exception("Speichern fehlgeschlagen (%s)", getattr(fn, "__name__", fn))
-        _storage_error = {"error": "Speichern fehlgeschlagen – die Daten dieser Einheit sind möglicherweise nicht dauerhaft "
-                                   "gesichert (Details im Protokoll).", "ts": time.time()}
+        _note_failure(fn)
         return default
+
+
+def _try(fn, *args):
+    """Wie _stored, Rückgabe True bei Erfolg."""
+    try:
+        fn(*args)
+        return True
+    except sqlite3.Error:
+        _note_failure(fn)
+        return False
+
+
+# --- Journal: was einer Einheit noch zum Speichern fehlt ------------------------------------------------------------------
+# Je Einheit ein Eintrag mit Verweis auf ihre Schussliste; ein Schuss ohne db_id ist nicht gespeichert, eine beendete Einheit mit
+# finish_saved False hat ihren Abschluss (Ende, Kennzahlen) nicht gespeichert. Wiederholungen schreiben nur, was fehlt – dadurch
+# entstehen keine doppelten Einheiten oder Schüsse.
+_ADD_SHOT = {"session": "add_hit", "sim": "sim_add_shot", "game": "game_add_shot", "drill": "drill_add_shot"}
+
+
+def _journal_add(kind, uid, started, header, shots):
+    e = {"kind": kind, "id": uid, "started": started, "header": header, "shots": shots, "closed": False, "ended": None,
+         "complete": None, "stats": None, "finish_saved": False}
+    _journal.append(e)
+    return e
+
+
+def _journal_entry(kind, uid):
+    return next((e for e in _journal if e["kind"] == kind and e["id"] == uid), None)
+
+
+def _journal_drop(kind, uid):
+    e = _journal_entry(kind, uid)
+    if e:
+        _journal.remove(e)
+
+
+def _unsaved_count():
+    n = 0
+    for e in _journal:
+        n += sum(1 for x in e["shots"] if x.get("db_id") is None)
+        if e["closed"] and not e["finish_saved"]:
+            n += 1
+    return n
+
+
+def _snapshot(e):
+    return {"kind": e["kind"], "id": e["id"], "started": e["started"], "header": e["header"], "closed": e["closed"],
+            "ended": e["ended"], "complete": e["complete"], "shots": [{k: v for k, v in x.items() if k != "db_id"} for x in e["shots"]]}
+
+
+def _write_recovery(throttle=False, force=False):
+    """Alles Ungespeicherte in die Wiederherstellungsdatei schreiben (bzw. die Datei löschen, wenn nichts mehr fehlt)."""
+    global _recovery_t
+    if not _unsaved_count():
+        if RECOVERY_FILE.exists():
+            recovery.remove(RECOVERY_FILE)
+        return False
+    if throttle and not force and time.monotonic() - _recovery_t < 5.0:
+        return False
+    _recovery_t = time.monotonic()
+    units = [_snapshot(e) for e in _journal if any(x.get("db_id") is None for x in e["shots"]) or (e["closed"] and not e["finish_saved"])]
+    return recovery.write(RECOVERY_FILE, units)
+
+
+def _finish_row(e):
+    if e["kind"] == "session":
+        storage.end_session(e["id"], e["ended"])
+    elif e["kind"] == "sim":
+        storage.sim_finish(e["id"], e["ended"], e["stats"], e["complete"])
+    elif e["kind"] == "game":
+        storage.game_finish(e["id"], e["ended"], e["stats"], e["complete"])
+    else:
+        storage.drill_finish(e["id"], e["ended"], e["stats"], e["complete"])
+
+
+def _flush_entry(e):
+    """Fehlendes einer Einheit speichern. Rückgabe (alles gespeichert, Anzahl neu gespeicherter Schüsse). Bricht beim ersten Fehler ab."""
+    saved = 0
+    try:
+        have = None
+        for x in e["shots"]:
+            if x.get("db_id") is None:
+                if have is None:                      # was schon in der Datenbank steht (ein Schreibversuch kann trotz Fehlermeldung
+                    have = storage.shot_keys(e["kind"], e["id"])      # angekommen sein): nicht ein zweites Mal schreiben
+                found = have.get(storage.shot_key(x))
+                x["db_id"] = found if found is not None else getattr(storage, _ADD_SHOT[e["kind"]])(e["id"], x)
+                saved += 1
+        if e["closed"] and not e["finish_saved"]:
+            _finish_row(e)
+            e["finish_saved"] = True
+        return True, saved
+    except sqlite3.Error:
+        log.exception("Erneutes Speichern fehlgeschlagen (%s %s)", e["kind"], e["id"])
+        return False, saved
+
+
+def _flush_locked():
+    """Erneut speichern, was fehlt (lock gehalten). Rückgabe (neu gespeicherte Schüsse, noch offene Teile)."""
+    global _storage_error
+    saved = 0
+    for e in list(_journal):
+        ok, n = _flush_entry(e)
+        saved += n
+        if ok and e["closed"] and e["finish_saved"]:
+            _journal.remove(e)
+    left = _unsaved_count()
+    if left == 0:
+        _storage_error = None
+    _write_recovery(force=True)               # schreibt die Datei, solange etwas fehlt, und löscht sie sonst
+    return saved, left
+
+
+def _close_entry(kind, uid, ended, complete, stats, finish_ok, shots=None):
+    """Einheit im Journal als beendet markieren; sie bleibt dort, solange etwas ungespeichert ist."""
+    e = _journal_entry(kind, uid)
+    if e is None:
+        return
+    if shots is not None:
+        e["shots"] = shots
+    e.update(closed=True, ended=ended, complete=complete, stats=stats, finish_saved=bool(finish_ok))
+    if e["finish_saved"] and not any(x.get("db_id") is None for x in e["shots"]):
+        _journal.remove(e)
+    _write_recovery(force=True)
 
 
 def _memory_summary(sess, hs, ended):
@@ -392,6 +527,8 @@ def on_hit(nx, ny, peak):
     global _seq
     t = cam.hit_time if cam.hit_time is not None else time.monotonic()      # Bildzeitpunkt (monoton), auch für die Reaktionszeit
     with lock:
+        if _closing:
+            return                                     # Programmende: keine neuen Treffer mehr verarbeiten
         if t < _epoch_t:
             log.debug("Verspäteter Treffer verworfen (Bild lag %.3f s vor dem Start/Ende der Einheit)", _epoch_t - t)
             return
@@ -456,7 +593,9 @@ def gm_close(complete):
     global gm, gm_result
     c = gm["cfg"]
     st = gm_stats()
-    _stored(storage.game_finish, gm["id"], time.time(), st, complete)
+    ended = time.time()
+    ok = _try(storage.game_finish, gm["id"], ended, st, complete)
+    _close_entry("game", gm["id"], ended, bool(complete), st, ok)
     gm_result = {"id": gm["id"], "cfg": c, "stats": st, "complete": complete, "geom": gm["geom"],
                  "shots": [gm_pub(x) for x in gm["shots"]],
                  "advice": wild.advice(_stored(storage.game_list, True, default=[]), c["ex"], c["real"], c["sim"])}
@@ -488,21 +627,28 @@ def dr_shot(s):
 
 def dr_done(complete):
     """Vom Ablaufthread am Ende (fertig, abgebrochen oder Fehler)."""
-    global dr, dr_result
     with lock:
-        if not dr:
-            return
-        st = drillmod.stats(dr["shots"], dr["cfg"]["pen"])
-        error = dr["engine"].error
-        if dr["shots"]:
-            _stored(storage.drill_finish, dr["id"], time.time(), st, complete)
-        else:
-            _stored(storage.drill_delete, dr["id"])
-        dr_result = ({"id": dr["id"], "cfg": dr["cfg"], "stats": st, "complete": complete, "error": error,
-                      "shots": [dr_pub(x) for x in dr["shots"]]}
-                     if dr["shots"] or error else None)
-        dr = None
-        _mark_epoch()
+        _dr_finish_locked(complete)
+
+
+def _dr_finish_locked(complete):
+    global dr, dr_result
+    if not dr:
+        return
+    st = drillmod.stats(dr["shots"], dr["cfg"]["pen"])
+    error = dr["engine"].error
+    if dr["shots"]:
+        ended = time.time()
+        ok = _try(storage.drill_finish, dr["id"], ended, st, complete)
+        _close_entry("drill", dr["id"], ended, bool(complete), st, ok)
+    else:
+        _try(storage.drill_delete, dr["id"])
+        _journal_drop("drill", dr["id"])
+    dr_result = ({"id": dr["id"], "cfg": dr["cfg"], "stats": st, "complete": complete, "error": error,
+                  "shots": [dr_pub(x) for x in dr["shots"]]}
+                 if dr["shots"] or error else None)
+    dr = None
+    _mark_epoch()
 
 
 def dr_public(d=None):
@@ -523,7 +669,9 @@ def sim_close(complete):
     c = sim["cfg"]
     st = sim_stats(sim["shots"], c)
     st["mpi_norm"] = mpi_norm(sim["geo"], st)
-    _stored(storage.sim_finish, sim["id"], time.time(), st, complete)
+    ended = time.time()
+    ok = _try(storage.sim_finish, sim["id"], ended, st, complete)
+    _close_entry("sim", sim["id"], ended, bool(complete), st, ok)
     rec = circles.recommend(_stored(storage.sim_list, True, default=[]), c["sim"])
     sim_result = {"id": sim["id"], "cfg": c, "stats": st, "rec": rec, "complete": complete,
                   "geom": sim["geom"], "shots": [sim_pub(x) for x in sim["shots"]]}
@@ -618,6 +766,115 @@ def apply_exposure():
 
 
 apply_detection()
+def shutdown(reason="Programmende"):
+    """Kontrolliertes Programmende (vom Qt-Fenster beim Schließen aufgerufen, danach gefahrlos wiederholbar):
+    - laufende Einheiten beenden und als abgebrochen kennzeichnen (nichts wird als regulär abgeschlossen ausgegeben),
+    - keine neuen Treffer mehr verarbeiten,
+    - Ungespeichertes erneut speichern; gelingt das nicht, in die Wiederherstellungsdatei sichern,
+    - Audio stoppen und freigeben, Kamera freigeben, den Trainings-Thread beenden.
+    Alle Wartezeiten sind begrenzt (Training 2 s, Kamera ``cam.join_timeout``). Rückgabe: {"stopped", "unsaved", "file"}; ist
+    ``unsaved`` > 0 und ``file`` None, ließ sich auch die Wiederherstellungsdatei nicht schreiben (die Daten gehen verloren)."""
+    global _closing
+    out = {"stopped": [], "unsaved": 0, "file": None}
+    with lock:
+        first = not _closing
+        _closing = True
+        eng = dr["engine"] if dr else None
+    if not first:
+        with lock:
+            out["unsaved"] = _unsaved_count()
+        return out
+    log.info("Programmende (%s)", reason)
+    if eng:
+        eng.stop()
+        eng.thread.join(2.0)                 # nicht unter lock: der Ablaufthread braucht ihn zum Abschließen
+        out["stopped"].append("drill")
+    try:
+        with lock:
+            if dr:                           # Thread antwortet nicht rechtzeitig: Einheit hier abschließen
+                _dr_finish_locked(False)
+            if session:
+                _stop_session_locked()
+                out["stopped"].append("session")
+            if sim:
+                _stop_sim_locked()
+                out["stopped"].append("sim")
+            if gm:
+                _stop_game_locked()
+                out["stopped"].append("game")
+            _flush_locked()
+            out["unsaved"] = _unsaved_count()
+            if out["unsaved"]:
+                if _write_recovery(force=True):
+                    out["file"] = str(RECOVERY_FILE)
+                    log.error("%d Teile konnten nicht in die Datenbank geschrieben werden; gesichert in %s", out["unsaved"], RECOVERY_FILE)
+                else:
+                    log.error("%d Teile konnten weder in die Datenbank noch in die Wiederherstellungsdatei geschrieben werden – verloren",
+                              out["unsaved"])
+    except Exception:  # noqa: BLE001
+        log.exception("Fehler beim Beenden der Einheiten")
+    for what, fn in (("Audio", lambda: _beeper and _beeper.close()), ("Kamera", cam.stop)):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            log.exception("%s lässt sich beim Beenden nicht freigeben", what)
+    return out
+
+
+def _import_unit(u):
+    """Eine Einheit aus der Wiederherstellungsdatei in die Datenbank übernehmen (idempotent)."""
+    kind, started, hdr = u["kind"], u["started"], u["header"]
+    shots = u["shots"]
+    if storage.unit_exists(kind, u["id"], started):
+        uid, have = u["id"], set(storage.shot_keys(kind, u["id"]))
+    elif not shots:
+        return
+    else:
+        uid, have = {"session": lambda: storage.create_session(started, hdr["note"], hdr["targets"], hdr["frame_w"], hdr["frame_h"]),
+                     "sim": lambda: storage.sim_create(started, hdr["cfg"]), "game": lambda: storage.game_create(started, hdr["cfg"]),
+                     "drill": lambda: storage.drill_create(started, hdr["cfg"])}[kind](), set()
+    for x in shots:
+        if storage.shot_key(x) not in have:                    # nur gegen den Stand vor dem Import prüfen (siehe _flush_entry)
+            getattr(storage, _ADD_SHOT[kind])(uid, x)
+    ended = u["ended"] if u.get("closed") and u.get("ended") else (max((x["ts"] for x in shots), default=started))
+    complete = bool(u.get("closed") and u.get("complete"))                       # offen gebliebene Einheiten: abgebrochen
+    if kind == "session":
+        storage.end_session(uid, ended)
+    elif kind == "sim":
+        storage.sim_finish(uid, ended, sim_stats(shots, hdr["cfg"]), complete)
+    elif kind == "game":
+        storage.game_finish(uid, ended, wild.series_stats(shots), complete)
+    else:
+        storage.drill_finish(uid, ended, drillmod.stats(shots, hdr["cfg"]["pen"]), complete)
+
+
+def recover_unsaved():
+    """Beim Start: Einheiten aus der Wiederherstellungsdatei in die Datenbank übernehmen. Gelingt es nicht (Datenbank weiter
+    unbenutzbar), bleibt die Datei bestehen und die Statusleiste meldet es."""
+    global _storage_error
+    units = recovery.read(RECOVERY_FILE)
+    if not units:
+        return 0
+    left, done = [], 0
+    for u in units:
+        try:
+            _import_unit(u)
+            done += 1
+        except (sqlite3.Error, KeyError, TypeError, ValueError):
+            log.exception("Einheit aus der Wiederherstellungsdatei nicht übernommen (%s %s)", u.get("kind"), u.get("id"))
+            left.append(u)
+    if left:
+        recovery.write(RECOVERY_FILE, left)
+        _storage_error = {"error": f"Nicht gespeicherte Daten aus dem letzten Lauf konnten nicht übernommen werden ({len(left)} Einheit"
+                                   f"{'' if len(left) == 1 else 'en'}); sie liegen in {RECOVERY_FILE.name}.", "ts": time.time()}
+    else:
+        recovery.remove(RECOVERY_FILE)
+        log.info("%d Einheit(en) aus der Wiederherstellungsdatei in die Datenbank übernommen", done)
+    return done
+
+
+recover_unsaved()
+
 app = Flask(__name__)
 BIND = {"host": "127.0.0.1", "port": 5001}      # tatsächlich gebundene Adresse (main)
 SECRET_FILE = DATA / "secret.key"
@@ -1073,7 +1330,8 @@ def _state_snapshot():
             "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result,
             "dr": None if not dr else {"id": dr["id"], "cfg": dr["cfg"], "engine": dr["engine"], "shots": list(dr["shots"])},
             "dr_result": dr_result,
-            "storage": dict(_storage_error) if _storage_error else None}
+            "storage": ({**_storage_error, "pending": _unsaved_count(), "file": str(RECOVERY_FILE) if RECOVERY_FILE.exists() else None}
+                        if _storage_error else None)}
 
 
 def pub(h):
@@ -1156,7 +1414,7 @@ def _save_snapshot(sid, frame):
 
 @app.post("/api/session/start")
 def api_start():
-    global session, _storage_error
+    global session
     body = json_body()
     fw, fh = cam.size
     raw_targets = body.get("targets", [])
@@ -1172,13 +1430,14 @@ def api_start():
         if session or sim or gm or dr:
             return jsonify(error="Session/Serie läuft bereits."), 409
         note = (note or "").strip()[:200]
+        _flush_locked()                      # Fehlendes aus früheren Einheiten nachspeichern, falls die Datenbank wieder da ist
         started = time.time()
         sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
         frame = cam.get_frame()              # Bild genau zum Start dieser Einheit (Kopie)
         session = {"id": sid, "started": started, "note": note, "targets": tl, "area": _area_of_points(*(t.points for t in tl))}
         hits.clear()
+        _journal_add("session", sid, started, {"note": note, "targets": [t.to_dict() for t in tl], "frame_w": fw, "frame_h": fh}, hits)
         test_hits.clear()
-        _storage_error = None
         _mark_epoch()
     _save_snapshot(sid, frame)               # JPEG-Kodierung und Schreiben außerhalb des Locks
     return jsonify(ok=True, id=sid)
@@ -1186,32 +1445,52 @@ def api_start():
 
 @app.post("/api/session/stop")
 def api_stop():
-    global session
     with lock:
         if not session:
             return jsonify(error="Keine Session aktiv."), 400
-        sid, ended = session["id"], time.time()
-        targets = [t.to_dict() for t in session["targets"]]
-        _stored(storage.end_session, sid, ended)
-        summary = _stored(storage.get_summary, sid) or _memory_summary(session, hits, ended)
-        session = None
-        hits.clear()
-        _mark_epoch()
+        summary, targets = _stop_session_locked()
     return jsonify(ok=True, summary=summary, targets=targets)
+
+
+def _stop_session_locked():
+    global session
+    sid, ended = session["id"], time.time()
+    targets = [t.to_dict() for t in session["targets"]]
+    ok = _try(storage.end_session, sid, ended)
+    summary = _stored(storage.get_summary, sid) or _memory_summary(session, hits, ended)
+    _close_entry("session", sid, ended, None, None, ok, shots=list(hits))
+    session = None
+    hits.clear()
+    _mark_epoch()
+    return summary, targets
 
 
 @app.post("/api/hit/delete_last")
 def api_delete_last():
     with lock:
         if sim and sim["shots"]:
-            _stored(storage.sim_delete_shot, sim["shots"].pop()["db_id"])
+            x = sim["shots"].pop()
+            if x.get("db_id") is not None:
+                _stored(storage.sim_delete_shot, x["db_id"])
         elif gm and gm["shots"]:
-            _stored(storage.game_delete_shot, gm["shots"].pop()["db_id"])
+            x = gm["shots"].pop()
+            if x.get("db_id") is not None:
+                _stored(storage.game_delete_shot, x["db_id"])
         elif session and hits:
-            _stored(storage.delete_hit, hits.pop()["db_id"])
+            x = hits.pop()
+            if x.get("db_id") is not None:
+                _stored(storage.delete_hit, x["db_id"])
         elif test_hits:
             test_hits.pop()
     return jsonify(ok=True)
+
+
+@app.post("/api/storage/retry")
+def api_storage_retry():
+    """Nicht gespeicherte Ergebnisse erneut in die Datenbank schreiben (nur was fehlt, keine Doppelten)."""
+    with lock:
+        saved, left = _flush_locked()
+    return jsonify(ok=left == 0, saved=saved, pending=left)
 
 
 @app.post("/api/test/clear")
@@ -1343,7 +1622,7 @@ def api_sim_preview():
 
 @app.post("/api/sim/start")
 def api_sim_start():
-    global sim, sim_result, _storage_error
+    global sim, sim_result
     b = json_body()
     try:
         cfg, geo, chk, geom = _sim_prepare(b)
@@ -1357,11 +1636,13 @@ def api_sim_start():
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
-        sid = storage.sim_create(time.time(), cfg)
+        _flush_locked()
+        t0 = time.time()
+        sid = storage.sim_create(t0, cfg)
         sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
         sim_result = None
         test_hits.clear()
-        _storage_error = None
+        _journal_add("sim", sid, t0, {"cfg": cfg}, sim["shots"])
         _mark_epoch()
     save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=sid, check=chk)
@@ -1369,17 +1650,22 @@ def api_sim_start():
 
 @app.post("/api/sim/stop")
 def api_sim_stop():
-    global sim
     with lock:
         if not sim:
             return jsonify(error="Keine Serie aktiv."), 400
-        if sim["shots"]:
-            sim_close(False)
-        else:
-            _stored(storage.sim_delete, sim["id"])
-            sim = None
-            _mark_epoch()
+        _stop_sim_locked()
     return jsonify(ok=True)
+
+
+def _stop_sim_locked():
+    global sim
+    if sim["shots"]:
+        sim_close(False)
+    else:
+        _try(storage.sim_delete, sim["id"])
+        _journal_drop("sim", sim["id"])
+        sim = None
+        _mark_epoch()
 
 
 @app.post("/api/sim/result/clear")
@@ -1474,7 +1760,7 @@ def _drill_zones(v, fw, fh):
 
 @app.post("/api/drill/start")
 def api_drill_start():
-    global dr, dr_result, _storage_error
+    global dr, dr_result
     b = json_body()
     fw, fh = cam.size
     zones = _drill_zones(b.get("zones", settings["drill_zones"]), fw, fh)
@@ -1513,12 +1799,14 @@ def api_drill_start():
         settings.update(drill_zones=zones, drill_distance=cfg["distance"], drill_n=cfg["n"], drill_dmin=cfg["dmin"],
                         drill_dmax=cfg["dmax"], drill_timeout=cfg["timeout"], drill_pause=cfg["pause"],
                         drill_comp_ms=cfg["comp_ms"], drill_pen=pen)
-        did = storage.drill_create(time.time(), cfg)
+        _flush_locked()
+        t0 = time.time()
+        did = storage.drill_create(t0, cfg)
         eng = drillmod.Drill(cfg, bp, dr_shot, dr_done, exposure_s=exp_s)
         dr = {"id": did, "cfg": cfg, "engine": eng, "shots": []}
         dr_result = None
         test_hits.clear()
-        _storage_error = None
+        _journal_add("drill", did, t0, {"cfg": cfg}, dr["shots"])
         _mark_epoch()
     save_settings()                          # Zonen und Einstellungen merken; ein Speicherfehler (protokolliert) stoppt das Training nicht
     eng.start()
@@ -1631,7 +1919,7 @@ def api_game_preview():
 
 @app.post("/api/game/start")
 def api_game_start():
-    global gm, gm_result, _storage_error
+    global gm, gm_result
     try:
         cfg, geo, chk, geom = _gm_prepare(json_body())
     except ValueError as e:
@@ -1645,11 +1933,13 @@ def api_game_start():
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)
-        gid = storage.game_create(time.time(), cfg)
+        _flush_locked()
+        t0 = time.time()
+        gid = storage.game_create(t0, cfg)
         gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": [], "area": _area_of_points(geo.corners)}
         gm_result = None
         test_hits.clear()
-        _storage_error = None
+        _journal_add("game", gid, t0, {"cfg": cfg}, gm["shots"])
         _mark_epoch()
     save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt die Serie nicht
     return jsonify(ok=True, id=gid)
@@ -1657,17 +1947,22 @@ def api_game_start():
 
 @app.post("/api/game/stop")
 def api_game_stop():
-    global gm
     with lock:
         if not gm:
             return jsonify(error="Keine Serie aktiv."), 400
-        if gm["shots"]:
-            gm_close(False)
-        else:
-            _stored(storage.game_delete, gm["id"])
-            gm = None
-            _mark_epoch()
+        _stop_game_locked()
     return jsonify(ok=True)
+
+
+def _stop_game_locked():
+    global gm
+    if gm["shots"]:
+        gm_close(False)
+    else:
+        _try(storage.game_delete, gm["id"])
+        _journal_drop("game", gm["id"])
+        gm = None
+        _mark_epoch()
 
 
 @app.post("/api/game/result/clear")
