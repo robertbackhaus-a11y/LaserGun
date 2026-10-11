@@ -221,6 +221,42 @@ class Internals(unittest.TestCase):
         self.assertEqual(hits, 0)
 
 
+class FlickerNearSaturation(unittest.TestCase):
+    """Fehlerfall aus der Aufnahme schuss-hell-01 (2.5.0, Praxistest): ein hell flackernder Bereich nahe der Sättigung und starkes
+    Bildrauschen mit Ausreißern lösten über 100 Fehlauslöser in 30 s aus („neu gesättigt“ ohne Schwellenprüfung, zu niedrige Schwelle
+    bei Rauschspitzen). SYNTHETISCHER Nachbau, kein Ersatz für die echte Aufnahme."""
+
+    def scene(self, laser):
+        rng = np.random.default_rng(7)
+        h, w = 360, 640
+        base = np.full((h, w, 3), 120, np.float32)
+        base[:, 440:] = 238                                                    # heller Bereich (Vorhang/Fenster) knapp unter der Sättigung
+        frames = []
+        for i in range(240):
+            img = base + rng.normal(0, 2.5, base.shape)
+            img[:, 440:] += rng.normal(0, 7, (h, 200, 1))                      # flackernde Helligkeit im hellen Bereich (±7, wird bei 255 gekappt)
+            spikes = rng.random((h, w)) < 0.0006                               # Rauschspitzen mit schweren Ausläufern
+            img[spikes] += rng.uniform(20, 40, (int(spikes.sum()), 1))
+            frames.append(np.clip(img, 0, 255).astype(np.uint8))
+        if laser:
+            for i in (60, 120, 180):
+                frames[i][100:104, 200:204] = (40, 40, 255)                    # echter roter Laserpunkt im ruhigen Bereich
+        return frames
+
+    def run_mode(self, frames):
+        return [h["frame"] for h in framelab.run_detector(frames, [i / 30.0 for i in range(len(frames))], "experimental")["hits"]]
+
+    def test_no_false_hits(self):
+        self.assertEqual(self.run_mode(self.scene(False)), [])
+
+    def test_the_old_behaviour_reproduces_the_failure(self):
+        with mock.patch.object(daylight, "TAIL_K", 0.0), mock.patch.object(daylight, "SAT_D_FRAC", 0.0),                 mock.patch.object(daylight, "HOLD_MAX", 1000.0):
+            self.assertGreater(len(self.run_mode(self.scene(False))), 10)
+
+    def test_real_laser_dots_are_still_found(self):
+        self.assertEqual(self.run_mode(self.scene(True)), [60, 120, 180])
+
+
 class Overexposure(unittest.TestCase):
     def blown(self, size=(640, 480), value=253, region=None, x_split=0.5):
         img = np.full((size[1], size[0], 3), 90, np.uint8)

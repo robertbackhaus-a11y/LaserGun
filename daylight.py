@@ -39,6 +39,12 @@ WORK_WIDTH = 640        # Arbeitsbreite; größere Bilder werden verkleinert (Re
 RATIO_LIGHT = (0.8, 1.25)   # gesamte Helligkeit ändert sich so stark in einem Bild: Lichtwechsel statt Autobelichtung
 SAT = 250               # ab diesem Wert gilt ein Pixel als gesättigt
 SAT_BG = 241            # „neu gesättigt“ nur, wenn der Hintergrund höchstens so hell war (sonst reicht das Rauschen)
+SAT_D_FRAC = 0.5        # „neu gesättigt“ zählt nur, wenn der Helligkeitsanstieg wenigstens so viel der Schwelle erreicht (Rauschen an der Sättigungsgrenze)
+TAIL_STEP = 2           # zur Schätzung der Rauschspitzen jeden n-ten Pixel in Zeile und Spalte auswerten
+TAIL_Q = 99.8           # Perzentil des Helligkeitsanstiegs im Bild: die Rauschspitzen (ein Laserpunkt ist viel kleiner und stört es nicht)
+TAIL_K = 3.0            # Schwelle mindestens so viele Rauschspitzen hoch (starkes, ungleichmäßiges Bildrauschen, zum Beispiel flackerndes Licht)
+HOLD_MAX = 246.0        # „neu gesättigt“ nur, wenn der Pixel (samt Umgebung) zuletzt höchstens so hell war: ein flackernder heller Bereich ist nichts Neues
+HOLD_DECAY = 0.15       # so viele Helligkeitsstufen je Bild fällt das gemerkte Maximum (255 → 246 in etwa 2 s)
 SAT_ALL = 245           # alle Kanäle ≥ SAT_ALL: Pixel ist weiß (Überbelichtungsdiagnose)
 SMALL_MAX = 0.0015      # größte Fläche eines „kleinen“ Punktes (Anteil der Bildfläche)
 LARGE_MAX = 0.004       # größte Fläche überhaupt
@@ -62,6 +68,7 @@ def white_fraction(frame, region=None):
 class DaylightDetector:
     def __init__(self):
         self.region = None          # Zielbereich (x0, y0, x1, y1) normiert; None = ganzes Bild
+        self.trace = None           # Diagnose: Liste, in die jeder Treffer mit seinem Erkennungsweg geschrieben wird (None = aus)
         self.reset()
 
     def reset(self):
@@ -69,6 +76,7 @@ class DaylightDetector:
         self.bgr = None             # Hintergrund Rötung
         self.bgraw = None           # Hintergrund der ungeglätteten Helligkeit (für „neu gesättigt“)
         self.lt = None              # Langzeit-Referenz der Helligkeit
+        self.hold = None            # gemerktes, langsam fallendes Helligkeitsmaximum pro Pixel (samt Umgebung)
         self.noise = None           # Rauschwert pro Pixel
         self.rejected = None        # (Grund, Fläche, Breite, Höhe) des zuletzt verworfenen Kandidaten
         self.overexposed = None     # geglätteter Anteil weißer Pixel im Zielbereich (0..1) oder None
@@ -106,6 +114,7 @@ class DaylightDetector:
         if self.bg is None or self.bg.shape != v.shape:
             self.bg, self.bgr, self.noise = v.copy(), red.copy(), np.full(v.shape, 2.0, np.float32)
             self.bgraw, self.lt = rawf.copy(), v.copy()
+            self.hold = rawf.copy()
             return None, None
         # Belichtungsausgleich: gleichmäßige Helligkeitsänderung der Kamera (Autobelichtung) in die Referenz übernehmen
         vs, bs = v[::8, ::8], self.bg[::8, ::8]
@@ -119,11 +128,19 @@ class DaylightDetector:
         d = v - self.bg
         dr = red - self.bgr
         t = np.maximum(max(threshold * MIN_T_FRAC, MIN_T_ABS), NOISE_K * self.noise)
+        t_red = t
+        k = int(d[::TAIL_STEP, ::TAIL_STEP].size * TAIL_Q / 100.0)
+        tail = float(np.partition(d[::TAIL_STEP, ::TAIL_STEP].ravel(), k)[k])               # Rauschspitzen dieses Bildes (Helligkeit)
+        tail_red = float(np.partition(dr[::TAIL_STEP, ::TAIL_STEP].ravel(), k)[k])         # … und der Rötung (Farbrauschen)
+        # nie über der eingestellten Schwelle: Bewegung im Bild (große Änderungen) soll die Schwelle nicht für alles anheben
+        t = np.maximum(t, min(TAIL_K * tail, float(threshold)))
+        t_red = np.maximum(t_red, min(TAIL_K * tail_red, float(threshold)))
         above_lt = (v - self.lt) >= LT_FRAC * t
-        sat_new = (raw >= SAT) & (self.bgraw <= SAT_BG) & (self.lt <= SAT_BG + 4)
+        sat_new = (raw >= SAT) & (self.bgraw <= SAT_BG) & (self.lt <= SAT_BG + 4) & (d >= SAT_D_FRAC * t) & (self.hold <= HOLD_MAX)
         # Rötung nur zusammen mit gleichbleibender oder steigender Helligkeit: ein roter Gegenstand, der dunkler ist als die Scheibe, ist
         # kein Lichtimpuls (ein Laserpunkt macht die Stelle nie dunkler)
-        cand = ((d >= t) & above_lt) | ((dr >= t) & (d >= -0.25 * t)) | sat_new
+        ch_bright, ch_red = (d >= t) & above_lt, (dr >= t_red) & (d >= -0.25 * t)
+        cand = ch_bright | ch_red | sat_new
         peak = int(min(255, max(0.0, float(d.max()), float(dr.max()))))
         n_cand = int(np.count_nonzero(cand))
         if light or n_cand > GLOBAL_FRAC * cand.size:
@@ -131,6 +148,9 @@ class DaylightDetector:
             self.bg, self.bgr, self.bgraw, self.lt = v.copy(), red.copy(), rawf.copy(), v.copy()    # neue Beleuchtung: neu lernen
             return peak, None
         hit = self._cluster(cand, d, dr, t, raw, threshold, min_area, s) if armed else None
+        trace = None
+        if hit is not None and self.trace is not None:          # Zustand vor dem Lernen festhalten
+            trace = self._trace(hit, s, d, dr, t, v, raw, ch_bright, ch_red, sat_new)
         # Hintergrund lernen. An Kandidaten nur langsam: ein Laserpunkt soll nicht zum Hintergrund werden, eine bleibende Änderung
         # (stehender Gegenstand) aber nach einiger Zeit schon. Ein gemeldeter Treffer wird sofort aufgenommen, damit eine bleibende
         # Spiegelung nur einmal zählt; wird es dort wieder dunkler, folgt der Hintergrund sofort.
@@ -146,9 +166,27 @@ class DaylightDetector:
         self.bgr += rate * (red - self.bgr)
         self.bgraw += rate * (rawf - self.bgraw)
         self.lt += LT_ALPHA * (v - self.lt) * (np.abs(d) < t)
+        self.hold = np.maximum(cv2.dilate(rawf, np.ones((5, 5), np.uint8)), self.hold - HOLD_DECAY)
         free = 1.0 - keep
         self.noise += NOISE_ALPHA * (np.clip(np.abs(d), 0.5, 20.0) - self.noise) * free
+        if trace is not None:
+            x, y = trace.pop("_xy")
+            trace["bg_nachher"] = round(float(self.bg[y, x]), 1)
+            self.trace.append(trace)
         return peak, hit
+
+    def _trace(self, hit, s, d, dr, t, v, raw, ch_bright, ch_red, sat_new):
+        """Diagnose zu einem Treffer: welche Kandidatenwege ihn tragen, Schwelle, Hintergrund, gesättigte Umgebung."""
+        h, w = v.shape
+        x, y = min(w - 1, max(0, int(round(hit[0] / s)))), min(h - 1, max(0, int(round(hit[1] / s))))
+        rad = max(3, int(max(self._last_size)))
+        y0, y1, x0, x1 = max(0, y - rad), min(h, y + rad + 1), max(0, x - rad), min(w, x + rad + 1)
+        win = (slice(y0, y1), slice(x0, x1))
+        return {"_xy": (x, y), "x": x * s, "y": y * s, "peak": hit[2], "groesse": tuple(int(q) for q in self._last_size),
+                "d": round(float(d[win].max()), 1), "dr": round(float(dr[win].max()), 1), "schwelle": round(float(t[y, x]), 1),
+                "rauschen": round(float(self.noise[y, x]), 2), "wert": int(raw[win].max()), "bg_vorher": round(float(self.bg[y, x]), 1),
+                "pixel_hell": int(ch_bright[win].sum()), "pixel_rot": int(ch_red[win].sum()), "pixel_neu_gesaettigt": int(sat_new[win].sum()),
+                "gesaettigt_umgebung": round(float((raw[win] >= SAT).mean()), 2)}
 
     def _cluster(self, cand, d, dr, t, raw, threshold, min_area, s):
         h, w = cand.shape
