@@ -2,7 +2,7 @@
 
 Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.3.0 ist abgeschlossen** (Tag `v2.3.0`, Merge-Commit `2e40c11`), davor **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.3.0 stabilisierte die vier Trainingsprogramme und führte den Zielbereich ein. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
+**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
 
 ## Leitlinien
 
@@ -12,14 +12,25 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
 
-## In Abnahme: 2.4.0 (Sitzungsabschluss und Ausfallsicherheit)
+## Status nach 2.4.0
 
-Stand der Entwicklung, noch nicht freigegeben (PR #6); die Einschränkungen unten gelten bis zur Freigabe unverändert weiter.
+### 2.4.0 – Abgeschlossen (Sitzungsabschluss und Ausfallsicherheit)
 
-- **Kontrolliertes Programmende:** Das Schließen des Qt-Fensters beendet eine laufende Einheit (Serien als abgebrochen gekennzeichnet), verarbeitet keine neuen Treffer mehr, stoppt den Ton, gibt Audio und Kamera frei und beendet den Trainings-Thread, mit begrenzten Wartezeiten
-- **Erneutes Speichern:** Ergebnisse, die nach einem Speicherfehler nur im Programm stehen, werden in einem Journal geführt und lassen sich per Knopf, beim Start der nächsten Einheit und beim Programmende erneut speichern, ohne Doppelte
-- **Wiederherstellungsdatei `data/unsaved.json`:** nur bei fortbestehendem Speicherfehler; wird beim nächsten Start in die Datenbank übernommen. Keine zweite Datenbank, keine Warteschlange, kein Hintergrunddienst
-- **Nicht abgedeckt, ausdrücklich:** Absturz, Prozessende und Stromausfall (keine vollständige Absturzsicherheit); ein Datenträger, auf dem auch die Wiederherstellungsdatei nicht schreibbar ist; Fehler, die keine SQLite-Fehler sind
+- ✔ **Kontrolliertes Programmende:** Das Schließen des Qt-Fensters beendet eine laufende Einheit (Serien als **abgebrochen** gekennzeichnet, nie als regulär abgeschlossen), verarbeitet keine neuen Treffer mehr, stoppt den Ton, gibt Audio und Kamera frei und beendet den Trainings-Thread; die Wartezeiten auf Trainings-Thread (2 s) und Kamera-Thread (3 s) sind begrenzt
+- ✔ **Erneutes Speichern ohne Doppelte:** Ergebnisse, die nach einem Speicherfehler nur im Programm stehen, werden in einem Journal geführt, in der Statusleiste des Programmfensters angezeigt („Speichern fehlgeschlagen (N offen)“, Knopf „Erneut speichern“) und beim Start der nächsten Einheit sowie beim Programmende erneut gespeichert; bereits angekommene Schüsse werden erkannt
+- ✔ **Wiederherstellungsdatei `data/unsaved.json`:** nur bei fortbestehendem Speicherfehler beim Programmende (und bei Fehlern im Betrieb, gedrosselt); wird beim nächsten Start in die Datenbank übernommen (vorhandene Einheit oder neu angelegt; offene gelten als abgebrochen) und gelöscht. Keine zweite Datenbank, keine Warteschlange, kein Hintergrunddienst
+- ✔ **Installer:** `recovery.py` wird mitgeliefert; ein Test prüft die Dateiliste
+- 591 automatisierte Tests lokal (vorher 556; **keine CI**); Praxistest durch den Anwender abgeschlossen und abgenommen, Shutdown und Wiederherstellung zusätzlich in zwei getrennten Prozessen mit eigenen Testdaten geprüft
+
+### Offene Einschränkungen nach 2.4.0
+
+- **Keine vollständige Absturzsicherheit:** Bei Absturz, Prozessende und Stromausfall läuft das kontrollierte Programmende nicht. Was in der Datenbank steht, bleibt; offene Einheiten schließt LaserGun beim nächsten Start als abgebrochen (nur mit Schusszahl, ohne weitere Kennzahlen); nach einem Speicherfehler noch nicht gesicherte Schüsse der letzten Sekunden können verloren gehen
+- **Wiederherstellungsdatei nicht schreibbar:** Ist auch sie nicht schreibbar (zum Beispiel Datenträger voll), gehen die Ergebnisse verloren; das Fenster weist darauf hin
+- **Umfang der Absicherung:** nur SQLite-Schreibfehler; ein Audiogerät, das beim Freigeben der Tonausgabe selbst blockiert, ist nicht abgesichert
+- **Anzeige:** Speicherwarnung und Knopf „Erneut speichern“ nur im Programmfenster, nicht in der Browser-Oberfläche
+- **Zielbereich:** Ein Schuss, der weiter als der Rand neben Ziel oder Blatt landet, zählt nicht als Fehlschuss (wird ignoriert); der Zielbereich ist nicht einstellbar; nach dem Startsignal des Reaktionstrainings zählt weiter der erste Treffer, auch weit daneben
+- **Reaktionszeit:** anwendungsseitig, nicht unabhängig kalibriert (siehe unten)
+- Die Einschränkungen der Erkennung (Spiegelungen im Zielbereich, gesättigte Fläche, helle Raumbeleuchtung) bestehen weiter
 
 ## Status nach 2.3.0
 
@@ -33,7 +44,7 @@ Stand der Entwicklung, noch nicht freigegeben (PR #6); die Einschränkungen unte
 
 ### Offene Einschränkungen nach 2.3.0
 
-- **Speicherfehler:** Nach einem Datenbank-Schreibfehler sind die Ergebnisse der betroffenen Einheit nur im Speicher und können beim Beenden von LaserGun verloren gehen
+- **Speicherfehler** *(Stand 2.3.0; in 2.4.0 weitgehend behoben, Rest siehe „Offene Einschränkungen nach 2.4.0“)*: Nach einem Datenbank-Schreibfehler sind die Ergebnisse der betroffenen Einheit nur im Speicher und können beim Beenden von LaserGun verloren gehen
 - **Zielbereich:** Ein Schuss, der weiter als der Rand neben Ziel oder Blatt landet, zählt nicht als Fehlschuss (wird ignoriert); der Zielbereich ist nicht einstellbar. Nach dem Startsignal des Reaktionstrainings zählt weiter der erste Treffer, auch weit daneben; eine Spiegelung im Zielbereich kann gezählt werden
 - **Reaktionszeit:** anwendungsseitig, nicht unabhängig kalibriert (siehe unten)
 - Die Einschränkungen der Erkennung (Spiegelungen im Zielbereich, gesättigte Fläche, helle Raumbeleuchtung) bestehen weiter
