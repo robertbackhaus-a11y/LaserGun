@@ -1,13 +1,26 @@
-# LaserGun 2.0 – Dry-Fire-Lasertrainer (macOS · Windows · Linux)
+# LaserGun 2.2 – Dry-Fire-Lasertrainer (macOS · Windows · Linux)
 
-Webcam (Hama C-400) + rote Laserpatrone → Treffererkennung, Ringwertung, Verlauf.
+Webcam (z. B. Hama C-400) + rote Laserpatrone → Treffererkennung, Wertung, Verlauf. LaserGun erkennt den Laserpunkt im Kamerabild, ordnet ihn einem Ziel zu und wertet das Training aus. Es gibt vier Trainingsmodi.
+
+## Trainingsmodi
+
+Das Programm wird im Tab *Training* oben ausgewählt (Reihenfolge in der Auswahl wie unten):
+
+| Modus | Zweck | Qt-Fenster | Browser |
+|---|---|---|---|
+| **Freies Training (Ring/Zone)** | Eigene Ringscheiben oder Zonen markieren, Ringwerte summieren | ja | ja |
+| **Distanzsimulation (Kreisstufen)** | Kleinere Scheibe auf kurzer Distanz als Ersatz für eine größere auf weiter Distanz, Serien mit Trefferquote | ja | ja |
+| **Fangschuss (Wild)** | Hirn- und Kammerzonen von Schwarz-, Reh- und Rotwild, Punktewertung | ja | ja |
+| **Reaktion (Zufalls-Startsignal)** | Zufälliger Startton, Zeit bis zum Treffer, A/C/D-Zonen mit Strafzeit | ja | **nein** |
+
+Alle Modi nutzen dieselbe Kamera und dieselbe Treffererkennung. Die Ergebnisse stehen im *Verlauf*.
 
 ## Oberfläche
 
 Ab 2.0 startet LaserGun als **eigenes Programmfenster** (Qt/PySide6) – links Kamerabild, rechts die Tabs *Training* und *Einstellungen*, unten *Verlauf öffnen*.
-Die Bedienung entspricht der bisherigen Browser-Version. Die Browser-Oberfläche gibt es weiter für andere Geräte im Netz (siehe „Zugriff von anderen Rechnern“) und als Rückfall: `python3 run.py --web`.
+Die Browser-Oberfläche gibt es weiter für andere Geräte im Netz (siehe „Zugriff von anderen Rechnern“) und als Rückfall: `python3 run.py --web`. Sie bietet Freies Training, Distanzsimulation und Fangschuss, **nicht** das Reaktionstraining; dieses lässt sich nur im Programmfenster bedienen und wird im Browser auch nicht angezeigt.
 
-## Installation (Version 2.0)
+## Installation
 
 Release-ZIP entpacken, dann:
 
@@ -20,7 +33,7 @@ Release-ZIP entpacken, dann:
 Der Installer
 1. **prüft die Plattform** – OS, Architektur, Python ≥ 3.9 (fehlt es: Windows per winget, macOS über Xcode-CLT/Homebrew, Linux über apt/dnf/pacman/zypper), venv, Kamera, Speicherplatz,
 2. **prüft die Repositories** – PyPI, OS-Paketquellen (Linux: v4l-utils), GitHub für uvc-util (macOS), piwheels/Systempakete bei ARM-32-bit (Raspberry Pi),
-3. **installiert** – Programmdateien, eigene Python-Umgebung (`.venv`), Pakete, Belichtungswerkzeug; vorhandene Trainingsdaten bleiben erhalten,
+3. **installiert** – Programmdateien, eigene Python-Umgebung (`.venv`), Pakete, Belichtungswerkzeug und, soweit möglich, das optionale Audiopaket `sounddevice`; vorhandene Trainingsdaten bleiben erhalten,
 4. **legt Verknüpfungen an** – Windows: Desktop + Startmenü · macOS: `~/Applications/LaserGun.app` + Desktop · Linux: Anwendungsmenü + Desktop.
 
 Installationsordner: Windows `%LOCALAPPDATA%\LaserGun` · macOS `~/Library/Application Support/LaserGun` · Linux `~/.local/share/lasergun`
@@ -32,11 +45,17 @@ Kamerarechte: macOS › Datenschutz › Kamera › Terminal · Windows › Daten
 
 Entwicklerstart ohne Installation: `python3 run.py` (Desktop) bzw. `python3 run.py --web` (Browser).
 
+### Audio (nur Reaktionstraining)
+
+Das Reaktionstraining braucht eine Tonausgabe. Der Installer richtet dafür das optionale Python-Paket **`sounddevice`** (PortAudio) ein; unter Linux zusätzlich die Systembibliothek `libportaudio2` (Fedora/Arch: `portaudio`). Es ist keine Pflicht für die übrigen Modi: schlägt die Installation fehl, läuft LaserGun weiter, und das Startsignal kommt über den Systemplayer (Windows `winsound`, macOS `afplay`, Linux `paplay`/`aplay`/`pw-play`), mit geschätzter statt aus dem Audiogerät abgeleiteter Latenz (ungenauer). Der Installer meldet am Ende, welche Variante nutzbar ist. Ein fehlendes Abspielprogramm oder ein Fehler beim Start der Tonausgabe wird gemeldet (das Training startet nicht bzw. endet mit einer Meldung und misst nichts). Ob der Ton tatsächlich zu hören ist, kann LaserGun beim Systemplayer unter Windows nicht prüfen – das Prüfen übernimmt **Ton testen** im Reaktions-Panel.
+
 ## Kamera wählen
 
 Rechts unter „Kamera" den Index wählen (wird gespeichert). Laptops mit eingebauter Kamera: externe Webcam meist **Index 1**.
 
-Darunter lässt sich die **Auflösung** wählen (640×480, 1280×720 Standard, 1920×1080). Die Statusleiste zeigt die tatsächliche Auflösung, das Format (MJPG/YUY2) und die gemessene Bildrate; unter 10 Bildern pro Sekunde weist sie darauf hin, dass Treffer übersehen werden können. Meist hilft ein anderer USB-Port (möglichst USB 3, kein Hub) oder eine kleinere Auflösung.
+Darunter lässt sich die **Auflösung** wählen (640×480, 1280×720 Standard, 1920×1080); sie wird gespeichert und lässt sich nicht während einer laufenden Session oder Serie ändern. Nicht jede Kamera liefert jede Auflösung: Ersetzt der Treiber den Modus, übernimmt LaserGun den tatsächlich gelieferten und zeigt das an. Nach einem Wechsel des Seitenverhältnisses müssen Ziele und Eckmarken neu markiert werden.
+
+Die Statusleiste zeigt die **tatsächliche** Auflösung, das Format (MJPG/YUY2) und die **gemessene Bildrate** (aus den wirklich gelesenen Bildern, nicht aus der Treiberangabe). Unter 10 Bildern pro Sekunde weist sie darauf hin, dass Treffer übersehen werden können; ebenso bei fehlendem MJPG. Meist hilft ein anderer USB-Port (möglichst USB 3, kein Hub) oder eine kleinere Auflösung. LaserGun ändert dabei nichts von selbst.
 
 ## Belichtung – der kritische Punkt
 
@@ -51,7 +70,9 @@ In der App: Auto-Belichtung aus, Belichtung 400 (= 40 ms), Gain 40 → „Belich
 
 Greift nichts: Raum stärker abdunkeln und Schwelle senken. macOS-Alternative: `brew install --cask cameracontroller`.
 
-## Bedienung
+## Freies Training (Ring/Zone)
+
+Programm *Freies Training*:
 
 1. **Ziele markieren:** Typ wählen
    - *Ringscheibe*: Punkte rund um den **äußersten Wertungsring** klicken (≥5, gleichmäßig verteilt) → Ellipse wird eingepasst, 10 Ringe werden angezeigt. „Äußerster Ring" = Wert des äußeren Rings (Standard 1).
@@ -80,6 +101,39 @@ Empfehlung je simulierter Distanz:
 
 Bei systematischer Ablage der mittleren Treffpunktlage (≥ ¼ Kreisradius und statistisch signifikant) erscheint ein Hinweis auf einen Abzugs- oder Griffehler.
 
+## Fangschuss (Wild)
+
+Programm **Fangschuss (Wild)**. Wildart (Schwarzwild / Rehwild / Rotwild) und Übung einzeln wählen:
+**Haupt frontal**, **Haupt seitlich**, **Kammer (breit)** → 9 Einzelübungen.
+
+1. Reale Distanz (3/5/7 m) und simulierte Distanz wählen. Maßstab = sim / real. Es werden nur Distanzen angeboten, bei denen die Zonen aufs A4-Blatt passen.
+2. **PDF Übung** (eine Seite), **PDF Wildart** (3 Seiten) oder **PDF alle** (9 Seiten) mit 100 % drucken. Passt eine Übung nicht, nimmt die Seite die nächstgrößere Sim-Distanz – steht im Seitenkopf, die App rechnet automatisch gleich.
+3. Eckmarken 1→4 anklicken (gleiches Blattformat wie Distanzsimulation, „Letzte Kalibrierung“ funktioniert übergreifend).
+4. **Serie starten**.
+
+Wertung: **A** Hirn bzw. Kammer = 5 P., **B** Träger bzw. Wirbelsäule (Hochblatt) = 3 P., Treffer im übrigen Wildkörper = 0 P. („kein Fangschuss / Nachsuche“), außerhalb = Fehlschuss.
+Treffpunktlage und Ø-Abstand werden in **cm am Stück** (Originalgröße) relativ zur A-Mitte angezeigt.
+Empfehlung: ≥ 90 % A-Quote in 3 Serien → nächstgrößere simulierte Distanz.
+
+**Darstellung Silhouette** (aufklappbar im Fangschuss-Panel): Umrissfarbe und Strichstärke für den Druck, Füllfarbe, Farbe und Linienstärke des Overlays im Kamerabild. Wird gespeichert, danach PDF neu drucken. Empfehlung: helle Füllung, dunkler Umriss – keine roten oder sehr dunklen Flächen, die schlucken den Laserpunkt.
+
+**Wirksame Sim-Distanz:** Die Silhouette wird immer vollständig gedruckt. Passt sie bei der gewählten Distanz nicht aufs Blatt, gilt die nächstgrößere (Anzeige „→ wirksam … m“). PDF und Auswertung nutzen dieselbe Regel.
+
+Schwarzwild Haupt frontal/seitlich entspricht der ermittelten Vorlage (`scheiben/fangschuss_schwarzwild.*`: Hirn Ø 5 cm 2–4 cm über Augenlinie; seitlich Hirn 7×5 cm, Träger 4,5×6,5 cm).
+Rehwild/Rotwild: Hirn Ø ~4 / ~7 cm, Kammer Ø ~15 / ~30 cm. Alle Zonen schematisch – Richtwerte, keine Anatomie-Vorlage.
+
+## Reaktion (Zufalls-Startsignal)
+
+Programm **Reaktion (Zufalls-Startsignal)** – **nur im Programmfenster (Qt)**, nicht in der Browser-Oberfläche. Für eine aufgehängte Scheibe, zum Beispiel eine VTAC-Skelettscheibe A1 (594 × 841 mm) auf 3 oder 5 m. Voraussetzung ist eine Tonausgabe (siehe „Audio“ unter Installation).
+1. Scheibe aufhängen, Distanz wählen.
+2. Zonen aufziehen: Klasse **A / C / D** wählen, Eckpunkte im Kamerabild anklicken, „Zone abschließen“ (Enter). Mehrere A-Zonen sind möglich (Kopf, Brust, Becken). Vorrang A vor C vor D; ein Treffer genau auf der Zonenkante zählt als getroffen. „Letzte“ lädt die zuletzt benutzten Zonen.
+3. Mit „Ton testen“ die Audioausgabe prüfen, dann **Serie starten** (Leertaste). Je Runde: Pause, zufällige Wartezeit (Standard 2–5 s), Startsignal, Zeit bis zum Lasertreffer.
+4. Wertung je Schuss: Reaktionszeit + Strafzeit der Zone (A +0, C +0,5, D +1,5, Fehl und Zeitlimit +2,5 s – einstellbar). Ein Treffer vor dem Signal ist ein **Fehlstart**; die Runde wird wiederholt. Esc bricht ab. Je Runde zählt nur der erste Treffer; ohne Treffer innerhalb des Zeitlimits gilt die Runde als überschritten (Strafzeit Fehl). Nach der Serie zeigt das Ergebnis Ø-Reaktionszeit, Bestzeit, Median, Streuung, Gesamtzeit mit Strafe, die Verteilung auf A / C / D / Fehl und die Zahl der Fehlstarts. Abgeschlossene und abgebrochene Serien stehen im *Verlauf* unter „Reaktion“ (Auswahl einer Serie zeigt alle Schüsse; Löschen verlangt eine Bestätigung).
+
+**Messgenauigkeit:** Die Zeit ist eine anwendungsseitige Messung, keine kalibrierte. Gemessen wird vom Beginn des Startsignals bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat; beide Zeiten stammen von derselben monotonen Uhr. Nicht enthalten sind die Verzögerung von Kamera und Treiber (Puffer, Belichtung) und die des Lautsprechers (bei Bluetooth deutlich). Abgezogen wird die halbe Belichtungszeit (Sollwert) und ein einstellbarer Zeitausgleich. Die Auflösung ist durch den Bildabstand begrenzt (bei 30 fps ca. 33 ms). Mit `sounddevice` (PortAudio) wird der Ton-Zeitpunkt aus der Ausgabezeit des Audiogeräts abgeleitet, die Unsicherheit ist mit ca. ± 10 ms geschätzt; ohne `sounddevice` startet ein Systemplayer mit geschätzter Latenz (ca. ± 80 ms). Beide Werte sind Schätzungen und nicht gemessen. Für Vergleiche zwischen Serien am selben Aufbau ist die Messung brauchbar, für absolute Zeiten nicht ohne eigene Kalibrierung.
+
+Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
+
 ## Empfindlichkeit einstellen
 
 Ohne laufende Session werden Schüsse als **Testtreffer** angezeigt.
@@ -88,12 +142,20 @@ Ohne laufende Session werden Schüsse als **Testtreffer** angezeigt.
 - Keine Erkennung → Schwelle runter. Fehlauslösungen → Schwelle hoch / Min. Punktgröße hoch.
 - Sperrzeit verhindert Doppelzählung eines Impulses.
 
+### Erkennungsart: `robust` und `classic`
+
+Die Treffererkennung sucht neu auftauchendes Rot im Kamerabild. Seit 2.2 gibt es zwei Arten, eingestellt in `data/settings.json` (Schlüssel `"detector"`, LaserGun vorher beenden):
+- **`robust`** (Standard): Nur punktförmige Bereiche zählen als Treffer (Größe höchstens 0,3 % der Bildfläche, kompakte Form, ruhige Umgebung). Bewegte Gegenstände und plötzliche Licht- oder Farbwechsel (zum Beispiel Licht an) lösen keinen Treffer aus, ein Sprung der mittleren Bildhelligkeit unterdrückt Treffer in diesem Bild. Ein im Kamerabild nahezu weiß erscheinender (gesättigter) Laserpunkt wird zusätzlich über den lokalen Helligkeitsanstieg erkannt.
+- **`classic`**: die Erkennung aus 2.1.0 (größter roter Bereich, keine Größen- und Formprüfung). Als Rückfall, wenn `robust` bei dir etwas übersieht.
+
+Grenzen von `robust`: eine kleine, gesättigte Spiegelung (zum Beispiel Bildglas) ist von einem weißen Laserpunkt nicht zu unterscheiden; auf einer bereits weißen, gesättigten Fläche gibt es keinen Helligkeitsanstieg; erscheint ein Gegenstand im Bild, kann in diesem Bild kein Treffer gemeldet werden. Verwirft die Erkennung einen Kandidaten, steht der Grund im Protokoll (`data/lasergun.log`, Seite *Diagnose*).
+
 ## Zugriff von anderen Rechnern
 
 Tab **Einstellungen › Netzwerk** im Programmfenster (in der Browser-Oberfläche: Panel Netzwerk, nur am Trainingsrechner):
 1. „Im Netzwerk freigeben“ anhaken – im Programmfenster gilt das sofort (Browser-Oberfläche: Knopf **App neu starten**).
 2. Die angezeigte Adresse (z. B. `http://192.168.1.20:5001`) auf dem anderen Gerät im Browser öffnen. macOS/Windows fragen beim ersten Mal nach der Firewall-Freigabe für Python → erlauben.
-3. Ohne Passwort: **Zuschauer** – Bild, Treffer, laufende Serien, Verlauf; keine Bedienung.
+3. Ohne Passwort: **Zuschauer** – Bild, Treffer, laufende Serien (Freies Training, Distanzsimulation, Fangschuss), Verlauf; keine Bedienung. Das Reaktionstraining gibt es im Browser nicht.
    Mit Passwort („Setzen“): nach **Anmelden** volle Bedienung (Netzwerk-Einstellungen bleiben dem Trainingsrechner vorbehalten).
 
 Unverschlüsseltes HTTP – nur im eigenen Netz nutzen. Freigabe aus = andere Geräte werden abgewiesen (sofort).
@@ -118,8 +180,8 @@ Die Software wird **ohne jede Gewährleistung** bereitgestellt. Lizenzen der ver
 
 ## Daten
 
-`data/lasergun.db` (SQLite), `data/snapshots/` (Kamerabild je Session), `data/settings.json`.
-Backup = `data/` kopieren.
+`data/lasergun.db` (SQLite: Sessions, Treffer und die Serien von Distanzsimulation, Fangschuss und Reaktion), `data/snapshots/` (Kamerabild je Session), `data/settings.json`, `data/lasergun.log` (Protokoll).
+Backup = `data/` kopieren. Neue Tabellen legt LaserGun beim Start selbst an; vorhandene Trainingsdaten bleiben erhalten.
 
 ## Fehler
 
@@ -130,36 +192,5 @@ Backup = `data/` kopieren.
 | Port belegt | `PORT=5055 python3 run.py` |
 | Pakete kaputt | Installer erneut ausführen (legt `.venv` bei Bedarf neu an) |
 | Zugriff vom iPad/Handy | Panel Netzwerk → freigeben → neu starten (siehe oben) |
-
-## Reaktion (Zufalls-Startsignal)
-
-Programm **Reaktion (Zufalls-Startsignal)** in der Desktop-Oberfläche (nicht in der Browser-Ansicht) – für eine aufgehängte Scheibe, zum Beispiel eine VTAC-Skelettscheibe A1 (594 × 841 mm) auf 3 oder 5 m.
-1. Scheibe aufhängen, Distanz wählen.
-2. Zonen aufziehen: Klasse **A / C / D** wählen, Eckpunkte im Kamerabild anklicken, „Zone abschließen“ (Enter). Mehrere A-Zonen sind möglich (Kopf, Brust, Becken). Vorrang A vor C vor D; ein Treffer genau auf der Zonenkante zählt als getroffen. „Letzte“ lädt die zuletzt benutzten Zonen.
-3. Mit „Ton testen“ die Audioausgabe prüfen, dann **Serie starten** (Leertaste). Je Runde: Pause, zufällige Wartezeit (Standard 2–5 s), Startsignal, Zeit bis zum Lasertreffer.
-4. Wertung je Schuss: Reaktionszeit + Strafzeit der Zone (A +0, C +0,5, D +1,5, Fehl und Zeitlimit +2,5 s – einstellbar). Ein Treffer vor dem Signal ist ein **Fehlstart**; die Runde wird wiederholt. Esc bricht ab. Ergebnisse stehen im Verlauf unter „Reaktion“.
-
-**Messgenauigkeit:** Die Zeit ist eine anwendungsseitige Messung, keine kalibrierte. Gemessen wird vom Beginn des Startsignals bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat; beide Zeiten stammen von derselben monotonen Uhr. Nicht enthalten sind die Verzögerung von Kamera und Treiber (Puffer, Belichtung) und die des Lautsprechers (bei Bluetooth deutlich). Abgezogen wird die halbe Belichtungszeit (Sollwert) und ein einstellbarer Zeitausgleich. Die Auflösung ist durch den Bildabstand begrenzt (bei 30 fps ca. 33 ms). Mit `sounddevice` (PortAudio) wird der Ton-Zeitpunkt aus der Ausgabezeit des Audiogeräts abgeleitet, die Unsicherheit ist mit ca. ± 10 ms geschätzt; ohne `sounddevice` startet ein Systemplayer mit geschätzter Latenz (ca. ± 80 ms). Beide Werte sind Schätzungen und nicht gemessen. Für Vergleiche zwischen Serien am selben Aufbau ist die Messung brauchbar, für absolute Zeiten nicht ohne eigene Kalibrierung.
-
-Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
-
-## Fangschuss (Wild)
-
-Programm **Fangschuss (Wild)**. Wildart (Schwarzwild / Rehwild / Rotwild) und Übung einzeln wählen:
-**Haupt frontal**, **Haupt seitlich**, **Kammer (breit)** → 9 Einzelübungen.
-
-1. Reale Distanz (3/5/7 m) und simulierte Distanz wählen. Maßstab = sim / real. Es werden nur Distanzen angeboten, bei denen die Zonen aufs A4-Blatt passen.
-2. **PDF Übung** (eine Seite), **PDF Wildart** (3 Seiten) oder **PDF alle** (9 Seiten) mit 100 % drucken. Passt eine Übung nicht, nimmt die Seite die nächstgrößere Sim-Distanz – steht im Seitenkopf, die App rechnet automatisch gleich.
-3. Eckmarken 1→4 anklicken (gleiches Blattformat wie Distanzsimulation, „Letzte Kalibrierung“ funktioniert übergreifend).
-4. **Serie starten**.
-
-Wertung: **A** Hirn bzw. Kammer = 5 P., **B** Träger bzw. Wirbelsäule (Hochblatt) = 3 P., Treffer im übrigen Wildkörper = 0 P. („kein Fangschuss / Nachsuche“), außerhalb = Fehlschuss.
-Treffpunktlage und Ø-Abstand werden in **cm am Stück** (Originalgröße) relativ zur A-Mitte angezeigt.
-Empfehlung: ≥ 90 % A-Quote in 3 Serien → nächstgrößere simulierte Distanz.
-
-**Darstellung Silhouette** (aufklappbar im Fangschuss-Panel): Umrissfarbe und Strichstärke für den Druck, Füllfarbe, Farbe und Linienstärke des Overlays im Kamerabild. Wird gespeichert, danach PDF neu drucken. Empfehlung: helle Füllung, dunkler Umriss – keine roten oder sehr dunklen Flächen, die schlucken den Laserpunkt.
-
-**Wirksame Sim-Distanz:** Die Silhouette wird immer vollständig gedruckt. Passt sie bei der gewählten Distanz nicht aufs Blatt, gilt die nächstgrößere (Anzeige „→ wirksam … m“). PDF und Auswertung nutzen dieselbe Regel.
-
-Schwarzwild Haupt frontal/seitlich entspricht der ermittelten Vorlage (`scheiben/fangschuss_schwarzwild.*`: Hirn Ø 5 cm 2–4 cm über Augenlinie; seitlich Hirn 7×5 cm, Träger 4,5×6,5 cm).
-Rehwild/Rotwild: Hirn Ø ~4 / ~7 cm, Kammer Ø ~15 / ~30 cm. Alle Zonen schematisch – Richtwerte, keine Anatomie-Vorlage.
+| Reaktionstraining startet nicht / kein Startton | „Ton testen“ im Reaktions-Panel; Audioausgabe und Lautstärke prüfen; `sounddevice` bzw. unter Linux `libportaudio2` installieren (Installer erneut ausführen) oder ein Abspielprogramm bereitstellen. Ohne Startton wird nichts gemessen |
+| Treffer ohne Laser (Licht an, Spiegelung, Bewegung) | `robust` ist Standard und unterdrückt Licht- und Bewegungswechsel; Spiegelungen (Glas) aus dem Bild nehmen oder abkleben, Schwelle erhöhen. Erkennungsart siehe „Empfindlichkeit einstellen“ |
