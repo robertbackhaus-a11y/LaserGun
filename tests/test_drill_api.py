@@ -185,8 +185,7 @@ class Run(DrillCase):
     def test_false_start_through_the_camera_callback(self):
         self.start(n=1, **{})
         self.assertTrue(self.wait(lambda: app.dr and app.dr["engine"].phase in ("wait", "live")))
-        with mock.patch.object(app.cam, "hit_time", time.monotonic() - 1.0):
-            app.on_hit(0.5, 0.5, 100)                                   # Bild liegt lange vor dem Signal
+        app.on_hit(0.5, 0.5, 100)                                       # Schuss im Warten, Bild nach dem Start des Trainings
         self.assertTrue(self.wait(lambda: app.dr and any(s["early"] for s in app.dr["shots"])))
         self.shoot((0.5, 0.5), 0.1)
         self.assertTrue(self.wait(lambda: app.dr is None))

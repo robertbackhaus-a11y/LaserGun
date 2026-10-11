@@ -15,7 +15,7 @@ from tests.support import circle_points, px_of_mm, scale_corners
 
 CENTER = px_of_mm(105.0, 148.5)                      # Kreismitte bei scale_corners()
 STATE_KEYS = {"session", "hits", "test_hits", "sim", "sim_result", "game", "game_result", "game_style", "camera",
-              "settings", "uvc", "access", "net", "camctl", "expo", "drill", "drill_result"}   # drill*: Reaktionstraining (2.2.5)
+              "settings", "uvc", "access", "net", "camctl", "expo", "drill", "drill_result", "storage"}   # drill*: Reaktionstraining (2.2.5); storage: Speicherwarnung (2.3.0)
 
 
 def ring_target(r_px=100):
@@ -30,7 +30,7 @@ class IdleState(ApiCase):
         self.assertIsNone(s["session"])
         self.assertEqual((s["hits"], s["test_hits"]), ([], []))
         self.assertEqual((s["sim"], s["sim_result"], s["game"], s["game_result"]), (None, None, None, None))
-        self.assertEqual((s["drill"], s["drill_result"]), (None, None))
+        self.assertEqual((s["drill"], s["drill_result"], s["storage"]), (None, None, None))
         self.assertEqual(s["access"], {"role": "local", "has_pw": False})
         self.assertEqual(s["camera"], {"ok": False, "error": "", "fps": 0.0, "noise": 0, "last_peak": None,
                                        "w": 1280, "h": 720, "index": 0, "reconnects": 0, "device": "", "format": "",
