@@ -53,6 +53,8 @@ MIN_FILL = 0.35                 # Fläche / Umgebungsrechteck: Punkte sind kompa
 MAX_ASPECT = 4.0                # längste / kürzeste Seite des Umgebungsrechtecks
 ISOLATION = 0.5                 # Änderung im Umfeld des Blobs höchstens so stark wie diese Schwellenfraktion
 SATURATED = 235                 # Helligkeitspfad: der Blob muss im Kern (nahezu) gesättigt sein
+LIGHT_JUMP = 2.0                # springt die mittlere Bildhelligkeit um so viele Stufen, ist es ein Lichtwechsel, kein Laserpunkt
+                                # (ein Laserpunkt ändert den Mittelwert um höchstens ca. 0,1 Stufen, ein Lichtschalter um viele)
 
 
 class Detector:
@@ -70,6 +72,7 @@ class Detector:
     def reset(self):
         self._red = None
         self._val = None
+        self._mean = None
 
     def step(self, frame, threshold, min_area, armed=True):
         """Ein Bild auswerten. Rückgabe (peak, hit): peak = größter Rot-Anstieg (None beim ersten Bild), hit = (x, y, peak)
@@ -80,14 +83,17 @@ class Detector:
         robust = self.mode == "robust"
         raw = cv2.max(cv2.max(b, g), r) if robust else None
         val = cv2.GaussianBlur(raw, (3, 3), 0) if robust else None
-        prev_red, prev_val = self._red, self._val
+        prev_red, prev_val, prev_mean = self._red, self._val, self._mean
         self._red, self._val = red, val
+        self._mean = float(cv2.mean(raw)[0]) if robust else None
         if prev_red is None or prev_red.shape != red.shape:
             return None, None
         diff = cv2.subtract(red, prev_red)              # nur neu auftauchendes Rot
         peak = int(diff.max())
         if not armed:
             return peak, None
+        if robust and prev_mean is not None and abs(self._mean - prev_mean) >= LIGHT_JUMP:
+            return peak, None                           # Licht an/aus, Autobelichtung, großer Gegenstand: kein Treffer in diesem Bild
         hit = None
         if peak >= threshold:
             hit = self._blob(diff, threshold, min_area, w, h, diff) if robust else self._classic(diff, threshold, min_area)

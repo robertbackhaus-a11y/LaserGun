@@ -203,6 +203,24 @@ class EachSceneBothModes(unittest.TestCase):
         self.assertTrue(hits)
         self.assertFalse(all(near(h, truth, sc.size) for h in hits))
 
+    def test_lamp_switched_on_with_a_reflection_is_not_a_hit(self):
+        # Licht an: das ganze Bild wird heller und ein Bildglas spiegelt als kleiner heller Fleck (Praxisbefund 2.2.0)
+        for size, name, sc in self.each():
+            for color in (WHITE, RED):
+                lit = canvas(size, sc.bg).astype(np.int16) + np.array((20, 20, 30), np.int16)
+                lit = np.clip(lit, 0, 255).astype(np.uint8)
+                disc(lit, *sc.at, dot_radius(size), color)
+                frames = sc.frames([lit] * 3)
+                self.assertEqual(run("robust", frames), [], f"robust {size} {name} {color}")
+
+    def test_the_light_guard_does_not_touch_the_laser(self):
+        for size, name, sc in self.each():
+            for color in (WHITE, RED):
+                if name == "hell" and color == WHITE:
+                    continue
+                frames, truth = sc.dot(color)
+                self.check_hits(run("robust", frames), truth, size, f"{size} {name} {color}")
+
     # --- Grenzen -------------------------------------------------------------------------------------------------------
     def test_known_limit_small_white_reflection_is_reported(self):
         # Eine kleine, gesättigte Spiegelung ist von einem weißen Laserpunkt nicht zu unterscheiden (dokumentierte Grenze)
