@@ -32,7 +32,7 @@ from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QImag
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,  # noqa: E402
                                QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-                               QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
@@ -1308,6 +1308,20 @@ def fill(t, rows):
             t.setItem(i, j, QTableWidgetItem(str(v)))
 
 
+def confirm_delete(parent, title, text):
+    """Sicherheitsabfrage vor dem endgültigen Löschen. True nur bei ausdrücklichem „Löschen“; Abbrechen ist Vorgabe."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(title)
+    box.setText(text)
+    yes = box.addButton("Löschen", QMessageBox.DestructiveRole)
+    no = box.addButton("Abbrechen", QMessageBox.RejectRole)
+    box.setDefaultButton(no)
+    box.setEscapeButton(no)
+    box.exec()
+    return box.clickedButton() is yes
+
+
 class History(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
@@ -1410,23 +1424,46 @@ class History(QDialog):
         self.cur_sid = sid
 
     def del_session(self):
-        if getattr(self, "cur_sid", None):
-            DELETE(f"/api/sessions/{self.cur_sid}")
-            self.cur_sid, self.snap.sess = None, None
-            self.snap.update()
-            self.d_info.setText("")
-            self.reload()
+        sid = getattr(self, "cur_sid", None)
+        if not sid:
+            return
+        s = next((x for x in self.sessions if x["id"] == sid), None)
+        what = (f"Session vom {fdate(s['started'])}{' · ' + s['note'] if s['note'] else ''}\n"
+                f"{s['shots']} Schüsse · Summe {s['total']}") if s else f"Session {sid}"
+        if not confirm_delete(self, "Session löschen",
+                              f"Diese Session wirklich löschen?\n\n{what}\n\nAlle Treffer der Session werden endgültig gelöscht."):
+            return
+        DELETE(f"/api/sessions/{sid}")
+        self.cur_sid, self.snap.sess = None, None
+        self.snap.update()
+        self.d_info.setText("")
+        self.reload()
 
     def del_sim(self):
         i = self.t_sim.currentRow()
         if 0 <= i < len(self.sims):
-            DELETE(f"/api/sim/series/{self.sims[i]['id']}")
+            s = self.sims[i]
+            what = (f"Distanzsimulation vom {fdate(s['started'])}\n"
+                    f"{s['real_m']:g}→{s['sim_m']:g} m · Stufe {s['stage'] + 1} · Treffer {s['n_hits']}/{s['n_shots']}"
+                    f"{'' if s['complete'] else ' (abgebrochen)'}")
+            if not confirm_delete(self, "Serie löschen",
+                                  f"Diese Serie wirklich löschen?\n\n{what}\n\nAlle Schüsse der Serie werden endgültig gelöscht."):
+                return
+            DELETE(f"/api/sim/series/{s['id']}")
             self.reload()
 
     def del_game(self):
         i = self.t_gm.currentRow()
         if 0 <= i < len(self.games):
-            DELETE(f"/api/game/series/{self.games[i]['id']}")
+            s = self.games[i]
+            ex = core.wild.config()["exercises"].get(s["exercise"], {}).get("title", s["exercise"])
+            what = (f"Fangschuss vom {fdate(s['started'])}\n{ex} · {s['real_m']:g}→{s['sim_m']:g} m\n"
+                    f"A / B / Wild / Fehl: {s['n_a']} / {s['n_b']} / {s['n_c']} / {s['n_miss']}"
+                    f"{'' if s['complete'] else ' (abgebrochen)'}")
+            if not confirm_delete(self, "Serie löschen",
+                                  f"Diese Serie wirklich löschen?\n\n{what}\n\nAlle Schüsse der Serie werden endgültig gelöscht."):
+                return
+            DELETE(f"/api/game/series/{s['id']}")
             self.reload()
 
 
