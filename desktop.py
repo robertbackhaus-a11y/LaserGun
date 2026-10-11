@@ -1,0 +1,1872 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Christian Holz
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""LaserGun Desktop-Oberfläche (Qt / PySide6) – ohne Browser.
+
+Die Logik bleibt in app.py. Die Oberfläche ruft dieselben API-Funktionen im eigenen
+Prozess auf (Flask-Testclient: kein Netzwerk, kein Browser). Ein kleiner Webserver
+läuft zusätzlich auf 127.0.0.1 (Einzelinstanz, Browser-Zugriff am Rechner) bzw. auf
+0.0.0.0, wenn „Im Netzwerk freigeben“ aktiv ist (Zuschauer / Fernbedienung).
+"""
+import math
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+import wave
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+BASE = Path(__file__).resolve().parent
+os.chdir(BASE)
+sys.path.insert(0, str(BASE))
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QImage,  # noqa: E402
+                           QPainter, QPen, QPolygonF)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,  # noqa: E402
+                               QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFrame,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+                               QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QVBoxLayout, QWidget)
+
+import app as core  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Kern-API im eigenen Prozess
+# ---------------------------------------------------------------------------
+_client = core.app.test_client()
+
+
+def GET(path):
+    return _client.get(path).get_json(silent=True)
+
+
+def POST(path, body=None):
+    return _client.post(path, json=body or {}).get_json(silent=True) or {}
+
+
+def DELETE(path):
+    return _client.delete(path).get_json(silent=True) or {}
+
+
+def RAW(path):
+    return _client.get(path)
+
+
+SHOW = threading.Event()
+
+
+@core.app.post("/api/ui/show")
+def _ui_show():
+    """Zweiter Start (run.py) holt das vorhandene Fenster nach vorn statt eine zweite Instanz zu öffnen."""
+    if not core.is_local():
+        return core.jsonify(error="nur lokal"), 403
+    SHOW.set()
+    return core.jsonify(ok=True, ui="desktop")
+
+
+# ---------------------------------------------------------------------------
+# Aussehen
+# ---------------------------------------------------------------------------
+C = dict(bg="#0e1013", panel="#171a1f", panel2="#1f232a", line="#2c313a", ink="#e6e8eb", dim="#8a929e",
+         acc="#ff2d3b", blue="#3fb6ff", yel="#ffd23f", good="#28d17c", orange="#ff8a3d")
+MONO = "Menlo, Consolas, 'DejaVu Sans Mono', monospace"
+QSS = f"""
+QWidget {{ background:{C['bg']}; color:{C['ink']}; font-size:13px; }}
+QFrame#card {{ background:{C['panel']}; border:1px solid {C['line']}; border-radius:6px; }}
+QFrame#card QWidget {{ background:transparent; }}
+QLabel {{ background:transparent; }}
+QLabel#cardTitle {{ color:{C['dim']}; font-family:{MONO}; font-size:11px; letter-spacing:2px; }}
+QLabel#hint {{ color:{C['dim']}; font-size:12px; }}
+QLabel#err {{ color:{C['acc']}; }}
+QLabel#big {{ font-family:{MONO}; font-size:32px; font-weight:700; }}
+QLabel#kvk, QLabel#kvv {{ font-family:{MONO}; font-size:12px; }}
+QLabel#kvv {{ font-weight:600; }}
+QLabel#rec {{ background:{C['panel2']}; border-left:3px solid {C['yel']}; padding:6px; }}
+QLabel#shots {{ font-family:{MONO}; font-size:13px; }}
+QPushButton {{ background:{C['panel2']}; border:1px solid {C['line']}; border-radius:5px; padding:6px 10px; }}
+QPushButton:hover {{ border-color:{C['acc']}; }}
+QPushButton#primary {{ background:#5a1117; border-color:{C['acc']}; }}
+QPushButton#primary:hover {{ background:{C['acc']}; }}
+QPushButton:checked {{ background:#5a1117; border-color:{C['acc']}; }}
+QPushButton:disabled {{ color:#555; border-color:{C['line']}; }}
+QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QListWidget, QPlainTextEdit {{
+  background:{C['panel2']}; border:1px solid {C['line']}; border-radius:5px; padding:4px 6px; }}
+QComboBox QAbstractItemView {{ background:{C['panel2']}; selection-background-color:#5a1117; }}
+QTabWidget::pane {{ border:0; }}
+QTabBar::tab {{ background:{C['panel']}; color:{C['dim']}; padding:7px 16px; border:1px solid {C['line']};
+  border-bottom:0; border-top-left-radius:5px; border-top-right-radius:5px; }}
+QTabBar::tab:selected {{ background:{C['panel2']}; color:{C['ink']}; }}
+QTableWidget {{ background:{C['panel']}; gridline-color:{C['line']}; font-family:{MONO}; font-size:12px; }}
+QTableWidget::item:selected {{ background:#5a1117; }}
+QHeaderView::section {{ background:{C['panel2']}; color:{C['dim']}; border:0; padding:4px; }}
+QScrollArea {{ border:0; }}
+QSlider::groove:horizontal {{ height:4px; background:{C['line']}; }}
+QSlider::handle:horizontal {{ background:{C['acc']}; width:14px; margin:-6px 0; border-radius:7px; }}
+QCheckBox::indicator {{ width:15px; height:15px; }}
+QStatusBar {{ color:{C['dim']}; }}
+"""
+
+
+def fmt1(v):
+    return f"{v:.1f}".replace(".", ",")
+
+
+def pct(v):
+    return "–" if v is None else f"{round(v * 100)} %"
+
+
+def fdate(ts):
+    return datetime.fromtimestamp(ts).strftime("%d.%m.%y %H:%M")
+
+
+def card(title=""):
+    f = QFrame()
+    f.setObjectName("card")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(12, 10, 12, 12)
+    lay.setSpacing(6)
+    if title:
+        t = QLabel(title.upper())
+        t.setObjectName("cardTitle")
+        lay.addWidget(t)
+    return f, lay
+
+
+def hrow(*items, stretch=None):
+    h = QHBoxLayout()
+    h.setSpacing(6)
+    for i, it in enumerate(items):
+        if isinstance(it, QWidget):
+            h.addWidget(it, (stretch or [0] * len(items))[i])
+        else:
+            h.addLayout(it)
+    return h
+
+
+def kv(lay, label):
+    h = QHBoxLayout()
+    k = QLabel(label)
+    k.setObjectName("kvk")
+    v = QLabel("–")
+    v.setObjectName("kvv")
+    v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    v.setWordWrap(True)
+    h.addWidget(k)
+    h.addWidget(v, 1)
+    lay.addLayout(h)
+    return v
+
+
+def lab(text="", name="hint"):
+    lb = QLabel(text)
+    lb.setObjectName(name)
+    lb.setWordWrap(True)
+    return lb
+
+
+def btn(text, cb=None, primary=False, checkable=False):
+    b = QPushButton(text)
+    if primary:
+        b.setObjectName("primary")
+    b.setCheckable(checkable)
+    if cb:
+        b.clicked.connect(lambda *_: cb())
+    return b
+
+
+def set_combo(c, data):
+    i = c.findData(data)
+    if i >= 0:
+        c.setCurrentIndex(i)
+
+
+def qpt(r, x, y):
+    return QPointF(r.x() + x * r.width(), r.y() + y * r.height())
+
+
+def qpoly(r, pts):
+    return QPolygonF([qpt(r, x, y) for x, y in pts])
+
+
+def pen(color, w=1.5, dash=None):
+    p = QPen(QColor(color))
+    p.setWidthF(w)
+    p.setJoinStyle(Qt.RoundJoin)
+    if dash:
+        p.setDashPattern(dash)
+    return p
+
+
+def mono(size=10, bold=True):
+    f = QFont()
+    f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
+    f.setPointSize(size)
+    f.setBold(bold)
+    return f
+
+
+def draw_target(p, r, t, idx):
+    pts = t.get("points") or []
+    if len(pts) < 2:
+        return
+    p.setBrush(Qt.NoBrush)
+    p.setPen(pen(C["blue"], 2))
+    p.drawPolygon(qpoly(r, pts))
+    e = t.get("ellipse")
+    if e and t.get("fw"):
+        sx, sy = r.width() / t["fw"], r.height() / t["fh"]
+        p.save()
+        p.translate(r.x() + e["cx"] * sx, r.y() + e["cy"] * sy)
+        p.rotate(e["angle"])
+        p.setPen(pen(QColor(255, 255, 255, 90), 1))
+        for k in range(1, t["rings"] + 1):
+            f = k / t["rings"]
+            p.drawEllipse(QPointF(0, 0), max(1, e["a"] * f * sx), max(1, e["b"] * f * sy))
+        p.restore()
+    p.setPen(QColor(C["blue"]))
+    p.setFont(mono(10))
+    p.drawText(qpt(r, *pts[0]) + QPointF(6, -6), f"Z{idx + 1}")
+
+
+def draw_hit(p, r, h, latest):
+    q = qpt(r, h["x"], h["y"])
+    col = QColor(C["acc"] if latest else C["yel"])
+    p.setPen(pen(QColor(0, 0, 0, 180), 2))
+    p.setBrush(col)
+    rad = 8 if latest else 5
+    p.drawEllipse(q, rad, rad)
+    if latest:
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(col, 2))
+        p.drawEllipse(q, 15, 15)
+
+
+def draw_shot(p, r, s, latest, color):
+    q = qpt(r, s["x"], s["y"])
+    p.setPen(pen(QColor(0, 0, 0, 180), 1.5))
+    p.setBrush(QColor(color))
+    rad = 6 if latest else 4
+    p.drawEllipse(q, rad, rad)
+    if latest:
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(color, 1.5))
+        p.drawEllipse(q, 12, 12)
+
+
+def draw_corners(p, r, corners):
+    p.setFont(mono(10))
+    for i, (x, y) in enumerate(corners):
+        q = qpt(r, x, y)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen(C["blue"], 1.5))
+        p.drawEllipse(q, 7, 7)
+        p.drawText(q + QPointF(9, -9), str(i + 1))
+    if len(corners) > 1:
+        p.setPen(pen(QColor(63, 182, 255, 130), 1, [4, 4]))
+        if len(corners) == 4:
+            p.drawPolygon(qpoly(r, corners))
+        else:
+            p.drawPolyline(qpoly(r, corners))
+
+
+def draw_cross(p, q, color, s=8):
+    p.setPen(pen(color, 2))
+    p.drawLine(q + QPointF(-s, 0), q + QPointF(s, 0))
+    p.drawLine(q + QPointF(0, -s), q + QPointF(0, s))
+
+
+# ---------------------------------------------------------------------------
+# Ton (WAV erzeugen, Systemplayer – ohne Browser-Sperre)
+# ---------------------------------------------------------------------------
+class Sound:
+    SPECS = {"good": [880, 1320], "mid": [660], "poor": [330]}
+
+    def __init__(self, folder):
+        self.enabled = True
+        self.files = {}
+        folder.mkdir(parents=True, exist_ok=True)
+        for k, freqs in self.SPECS.items():
+            p = folder / f"beep_{k}.wav"
+            if not p.exists():
+                self._write(p, freqs)
+            self.files[k] = p
+        if sys.platform == "darwin":
+            self.player = shutil.which("afplay")
+        elif sys.platform.startswith("win"):
+            self.player = "winsound"
+        else:
+            self.player = shutil.which("paplay") or shutil.which("aplay") or shutil.which("pw-play")
+
+    @staticmethod
+    def _write(p, freqs):
+        sr, data = 44100, bytearray()
+        for f in freqs:
+            n = int(sr * 0.11)
+            for j in range(n):
+                env = (1 - j / n) ** 2
+                ph = (f * j / sr) % 1.0
+                tri = 4 * abs(ph - 0.5) - 1                           # Dreieck wie in der Web-Version
+                data += struct.pack("<h", int(32767 * 0.45 * env * tri))
+            data += b"\x00\x00" * int(sr * 0.02)
+        with wave.open(str(p), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(bytes(data))
+
+    def play(self, score):
+        if not self.enabled:
+            return
+        k = "mid" if score is None else "good" if score >= 9 else "mid" if score >= 5 else "poor"
+        f = str(self.files[k])
+        try:
+            if self.player == "winsound":
+                import winsound
+                winsound.PlaySound(f, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            elif self.player:
+                subprocess.Popen([self.player, f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                QApplication.beep()
+        except Exception:  # noqa: BLE001
+            QApplication.beep()
+
+
+# ---------------------------------------------------------------------------
+# Webserver (Einzelinstanz, Netzwerkfreigabe)
+# ---------------------------------------------------------------------------
+class WebServer:
+    def __init__(self):
+        self.srv = None
+        self.host = None
+        self.port = int(os.environ.get("PORT", 5001))
+        self.error = ""
+
+    def bind(self, lan):
+        host = "0.0.0.0" if lan else "127.0.0.1"
+        if self.srv and self.host == host:
+            return
+        self.stop()
+        from werkzeug.serving import make_server
+        try:
+            self.srv = make_server(host, self.port, core.app, threaded=True)
+        except OSError as e:
+            self.error = f"Port {self.port} belegt ({e}) – Netzwerkzugriff/Browser nicht verfügbar."
+            core.log.warning(self.error)
+            self.srv = None
+            return
+        self.host, self.error = host, ""
+        core.BIND.update(host=host, port=self.port)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        core.log.info("Webserver auf %s:%s", host, self.port)
+
+    def stop(self):
+        if self.srv:
+            self.srv.shutdown()
+            self.srv.server_close()
+            self.srv = None
+            core.BIND.update(host="127.0.0.1")
+
+
+# ---------------------------------------------------------------------------
+# Videoanzeige
+# ---------------------------------------------------------------------------
+class VideoView(QWidget):
+    clicked = Signal(float, float)
+
+    def __init__(self, overlay):
+        super().__init__()
+        self.overlay = overlay
+        self.img = None
+        self._arr = None
+        self.draw_mode = False
+        self.setMinimumSize(480, 270)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_frame(self, arr):
+        if arr is None:
+            return
+        self._arr = np.ascontiguousarray(arr)
+        h, w = self._arr.shape[:2]
+        self.img = QImage(self._arr.data, w, h, self._arr.strides[0], QImage.Format.Format_BGR888)
+        self.update()
+
+    def target_rect(self):
+        fw, fh = (self.img.width(), self.img.height()) if self.img else core.cam.size
+        s = min(self.width() / fw, self.height() / fh)
+        w, h = fw * s, fh * s
+        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+
+    def set_draw(self, on):
+        if on != self.draw_mode:
+            self.draw_mode = on
+            self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#000"))
+        r = self.target_rect()
+        if self.img is not None:
+            p.drawImage(r, self.img)
+        else:
+            p.setPen(QColor(C["dim"]))
+            p.drawText(self.rect(), Qt.AlignCenter, "Kamera startet …")
+        p.setRenderHint(QPainter.Antialiasing)
+        try:
+            self.overlay(p, r)
+        except Exception as e:  # noqa: BLE001
+            core.log.warning("Overlay: %s", e)
+        p.end()
+
+    def mousePressEvent(self, e):
+        r = self.target_rect()
+        pos = e.position()
+        if r.contains(pos):
+            self.clicked.emit((pos.x() - r.x()) / r.width(), (pos.y() - r.y()) / r.height())
+
+
+# ---------------------------------------------------------------------------
+# Programme
+# ---------------------------------------------------------------------------
+class FreeMode:
+    def __init__(self, w):
+        self.w = w
+        self.targets, self.cur = [], []
+        # Setup
+        self.setup, L = card("Ziele markieren")
+        self.kind = QComboBox()
+        self.kind.addItem("Ringscheibe (Wertung)", "ring")
+        self.kind.addItem("Zone (nur Treffer zählen)", "zone")
+        self.kind.currentIndexChanged.connect(lambda *_: self.refresh())
+        L.addWidget(self.kind)
+        self.outer = QSpinBox()
+        self.outer.setRange(1, 10)
+        self.outer_lbl = lab("Äußerster Ring =")
+        L.addLayout(hrow(self.outer_lbl, self.outer, stretch=[1, 0]))
+        self.hint = lab()
+        L.addWidget(self.hint)
+        L.addLayout(hrow(btn("Punkt zurück", self.undo), btn("Nächstes Ziel", self.next_target)))
+        self.tlist = QListWidget()
+        self.tlist.setMaximumHeight(90)
+        L.addWidget(self.tlist)
+        L.addLayout(hrow(btn("Ziel löschen", self.del_target), btn("Letzte Ziele laden", self.load_last),
+                         btn("Alle löschen", self.clear)))
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("Notiz (z.B. PDP 5 m, stehend)")
+        L.addWidget(self.note)
+        self.bstart = btn("OK – Übung starten", self.start, primary=True)
+        L.addWidget(self.bstart)
+        self.err = lab("", "err")
+        L.addWidget(self.err)
+        # Lauf
+        self.run, L = card("Session läuft")
+        self.total = lab("0", "big")
+        L.addWidget(self.total)
+        self.k_shots, self.k_avg, self.k_miss = kv(L, "Schüsse"), kv(L, "Ø Ring"), kv(L, "Fehler (kein Ziel)")
+        self.per = lab()
+        L.addWidget(self.per)
+        self.shots = lab("", "shots")
+        L.addWidget(self.shots)
+        L.addWidget(btn("Letzten Treffer löschen", lambda: POST("/api/hit/delete_last")))
+        L.addWidget(btn("Session beenden", self.stop, primary=True))
+        # Ergebnis
+        self.res, L = card("Ergebnis")
+        self.r_total = lab("0", "big")
+        L.addWidget(self.r_total)
+        self.r_shots, self.r_avg, self.r_dur = kv(L, "Schüsse"), kv(L, "Ø Ring"), kv(L, "Dauer")
+        L.addWidget(btn("Gleiche Ziele, neue Session", self.again))
+        L.addLayout(hrow(btn("Neue Ziele", self.new), btn("Verlauf", self.w.open_history)))
+        self.refresh()
+
+    def cards(self):
+        return [self.setup, self.run, self.res]
+
+    def click(self, x, y):
+        self.cur.append([x, y])
+        self.refresh()
+
+    def refresh(self):
+        ring = self.kind.currentData() == "ring"
+        self.outer.setVisible(ring)
+        self.outer_lbl.setVisible(ring)
+        self.hint.setText(f"Punkte rund um den äußersten Wertungsring klicken (≥5 empfohlen). Aktuell: {len(self.cur)}"
+                          if ring else f"Umriss der Zone per Klick setzen (≥3 Punkte). Aktuell: {len(self.cur)}")
+        self.tlist.clear()
+        for i, t in enumerate(self.targets):
+            self.tlist.addItem(f"Z{i + 1} · {'Ring ' + str(t['outer']) + '–10' if t['kind'] == 'ring' else 'Zone'}"
+                               f" · {len(t['points'])} Pkt")
+        self.bstart.setEnabled(bool(self.targets) or len(self.cur) >= 3)
+
+    def undo(self):
+        if self.cur:
+            self.cur.pop()
+        self.refresh()
+
+    def finish_current(self):
+        if len(self.cur) < 3:
+            return len(self.cur) == 0
+        t = POST("/api/fit", {"kind": self.kind.currentData(), "points": self.cur, "outer": self.outer.value()})
+        self.targets.append(t)
+        self.cur = []
+        self.refresh()
+        return True
+
+    def next_target(self):
+        if len(self.cur) < 3:
+            self.err.setText("Mindestens 3 Punkte.")
+            return
+        self.err.setText("")
+        self.finish_current()
+
+    def del_target(self):
+        i = self.tlist.currentRow()
+        if 0 <= i < len(self.targets):
+            self.targets.pop(i)
+        self.refresh()
+
+    def load_last(self):
+        self.targets = GET("/api/targets/last") or []
+        self.cur = []
+        self.err.setText("" if self.targets else "Keine gespeicherten Ziele.")
+        self.refresh()
+
+    def clear(self):
+        self.targets, self.cur = [], []
+        self.refresh()
+
+    def start(self):
+        if self.cur and len(self.cur) < 3:
+            self.err.setText("Aktuelles Ziel hat < 3 Punkte.")
+            return
+        self.finish_current()
+        r = POST("/api/session/start", {"targets": self.targets, "note": self.note.text()})
+        if r.get("error"):
+            self.err.setText(r["error"])
+            return
+        self.err.setText("")
+        self.w.last_hit = 0
+        self.w.set_mode("run")
+
+    def update_run(self, st):
+        hs, tl = st["hits"], st["session"]["targets"]
+        scored = [h for h in hs if h["score"] is not None]
+        total = sum(h["score"] for h in scored)
+        miss = sum(1 for h in hs if h["target"] is None)
+        has_ring = any(t["kind"] == "ring" for t in tl)
+        self.total.setText(str(total))
+        self.k_shots.setText(str(len(hs)))
+        self.k_miss.setText(str(miss))
+        denom = len(scored) + (miss if has_ring else 0)
+        self.k_avg.setText(f"{total / denom:.2f}" if has_ring and denom else "–")
+        lines = []
+        for i, t in enumerate(tl):
+            th = [h for h in hs if h["target"] == i]
+            lines.append(f"Z{i + 1}: {len(th)} Sch." + (f" · {sum(h['score'] or 0 for h in th)} Ringe"
+                                                         if t["kind"] == "ring" else ""))
+        self.per.setText("\n".join(lines))
+        self.shots.setText("  ".join(str(h["score"]) if h["score"] is not None else
+                                     (f"Z{h['target'] + 1}" if h["target"] is not None else "✕") for h in hs[-40:]))
+
+    def stop(self):
+        r = POST("/api/session/stop")
+        if r.get("error"):
+            return
+        s = r["summary"]
+        self.r_total.setText(str(s["total"]))
+        self.r_shots.setText(str(s["shots"]))
+        self.r_avg.setText(str(s["avg"] if s["avg"] is not None else "–"))
+        dur = round((s["ended"] or s["started"]) - s["started"])
+        self.r_dur.setText(f"{dur // 60}:{dur % 60:02d} min")
+        self.targets = r["targets"]
+        self.w.set_mode("result")
+
+    def again(self):
+        r = POST("/api/session/start", {"targets": self.targets, "note": self.note.text()})
+        if not r.get("error"):
+            self.w.last_hit = 0
+            self.w.set_mode("run")
+
+    def new(self):
+        self.targets, self.cur = [], []
+        self.w.set_mode("setup")
+        self.refresh()
+
+    def overlay(self, p, r, mode, st):
+        tl = st["session"]["targets"] if (mode == "run" and st and st.get("session")) else self.targets
+        for i, t in enumerate(tl):
+            draw_target(p, r, t, i)
+        if mode == "setup" and self.cur:
+            p.setPen(pen("#ffffff", 1.5, [5, 4]))
+            p.setBrush(Qt.NoBrush)
+            if len(self.cur) > 2:
+                p.drawPolygon(qpoly(r, self.cur))
+            else:
+                p.drawPolyline(qpoly(r, self.cur))
+            p.setBrush(QColor("#ffffff"))
+            for x, y in self.cur:
+                p.drawEllipse(qpt(r, x, y), 3, 3)
+        if st:
+            hs = st["hits"] if mode == "run" else st["test_hits"]
+            for i, h in enumerate(hs):
+                draw_hit(p, r, h, i == len(hs) - 1)
+
+
+class SimMode:
+    def __init__(self, w):
+        self.w = w
+        self.cfg = core.circles.config()
+        self.corners, self.geom, self.rec_stage = [], None, None
+        # Setup
+        self.setup, L = card("Distanzsimulation")
+        self.real, self.sim = QComboBox(), QComboBox()
+        for v in self.cfg["real"]:
+            self.real.addItem(f"{v} m", v)
+        for v in self.cfg["sim"]:
+            self.sim.addItem(f"{v} m", v)
+        L.addLayout(hrow(lab("Real"), self.real, lab("Sim"), self.sim, stretch=[0, 1, 0, 1]))
+        self.stage = QComboBox()
+        L.addLayout(hrow(lab("Stufe"), self.stage, stretch=[0, 1]))
+        self.rec = lab()
+        L.addWidget(self.rec)
+        self.n = QSpinBox()
+        self.n.setRange(5, 100)
+        L.addLayout(hrow(lab("Schuss/Serie"), self.n, stretch=[1, 0]))
+        self.cal_on = QCheckBox("Kaliberzuschlag")
+        self.cal = QDoubleSpinBox()
+        self.cal.setRange(4, 12)
+        self.cal.setSingleStep(0.1)
+        self.cal.setSuffix(" mm")
+        L.addLayout(hrow(self.cal_on, self.cal, stretch=[1, 0]))
+        self.hand = QComboBox()
+        self.hand.addItem("rechts", "R")
+        self.hand.addItem("links", "L")
+        L.addLayout(hrow(lab("Schusshand"), self.hand, stretch=[1, 0]))
+        L.addLayout(hrow(btn("PDF Stufe", lambda: self.pdf(False)), btn("PDF alle Stufen", lambda: self.pdf(True))))
+        self.calhint = lab()
+        L.addWidget(self.calhint)
+        L.addLayout(hrow(btn("Ecke zurück", self.undo), btn("Letzte Kalibrierung", self.last_cal)))
+        self.k_mmpx, self.k_cpx, self.k_reff = kv(L, "Auflösung"), kv(L, "Kreis im Bild"), kv(L, "Trefferradius real")
+        self.bstart = btn("Serie starten", lambda: self.start(), primary=True)
+        L.addWidget(self.bstart)
+        self.err = lab("", "err")
+        L.addWidget(self.err)
+        # Lauf
+        self.run, L = card("Serie läuft")
+        self.run_title = lab()
+        L.addWidget(self.run_title)
+        self.s_hits = lab("0", "big")
+        L.addWidget(self.s_hits)
+        self.s_n, self.s_rate, self.s_mpi, self.s_dev = (kv(L, "Schuss"), kv(L, "Trefferquote"),
+                                                         kv(L, "Treffpunktlage"), kv(L, "Ø Abweichung"))
+        self.s_shots = lab("", "shots")
+        L.addWidget(self.s_shots)
+        L.addWidget(btn("Letzten Schuss löschen", lambda: POST("/api/hit/delete_last")))
+        L.addWidget(btn("Serie abbrechen", lambda: POST("/api/sim/stop"), primary=True))
+        # Ergebnis
+        self.res, L = card("Serienergebnis")
+        self.r_title = lab()
+        L.addWidget(self.r_title)
+        self.r_rate = lab("–", "big")
+        L.addWidget(self.r_rate)
+        self.r_hits, self.r_mpi, self.r_dev = kv(L, "Treffer"), kv(L, "Treffpunktlage"), kv(L, "Ø Abweichung")
+        self.r_tend = lab()
+        L.addWidget(self.r_tend)
+        self.r_rec = lab("", "rec")
+        L.addWidget(self.r_rec)
+        self.bnext = btn("Nächste Serie (Empfehlung)", self.next, primary=True)
+        L.addWidget(self.bnext)
+        L.addLayout(hrow(btn("Gleiche Stufe", self.same), btn("Einstellungen", self.back)))
+        self.real.currentIndexChanged.connect(lambda *_: (self.stage_options(), self.preview()))
+        self.sim.currentIndexChanged.connect(lambda *_: self.load_rec())
+        self.stage.currentIndexChanged.connect(lambda *_: self.preview())
+        for wdg in (self.n, self.cal):
+            wdg.valueChanged.connect(lambda *_: self.preview())
+        self.cal_on.toggled.connect(lambda *_: self.preview())
+        self.hand.currentIndexChanged.connect(lambda *_: self.preview())
+
+    def cards(self):
+        return [self.setup, self.run, self.res]
+
+    def init(self, s):
+        for wdg in (self.real, self.sim, self.stage):
+            wdg.blockSignals(True)
+        set_combo(self.real, int(round(s["sim_real"])))
+        set_combo(self.sim, int(round(s["sim_sim"])))
+        self.n.setValue(int(s["sim_n"]))
+        self.cal.setValue(float(s["sim_caliber"]))
+        self.cal_on.setChecked(bool(s["sim_cal_on"]))
+        set_combo(self.hand, s["sim_hand"])
+        self.stage_options()
+        for wdg in (self.real, self.sim, self.stage):
+            wdg.blockSignals(False)
+
+    def enter(self):
+        c = self.w.state and self.w.state["settings"].get("sim_corners")
+        if not self.corners and c and len(c) == 4:
+            self.corners = [list(p) for p in c]
+        self.load_rec()
+
+    def stage_options(self):
+        real, sim = self.real.currentData(), self.sim.currentData()
+        cur = self.stage.currentData()
+        self.stage.blockSignals(True)
+        self.stage.clear()
+        for i, d in enumerate(self.cfg["stages"]):
+            self.stage.addItem(f"{i + 1} · Ø {d / 10:g} cm → {fmt1(d * real / sim)} mm{'  ★' if i == self.rec_stage else ''}", i)
+        if cur is not None:
+            set_combo(self.stage, cur)
+        self.stage.blockSignals(False)
+
+    def load_rec(self):
+        r = GET(f"/api/sim/recommend?sim={self.sim.currentData()}")
+        self.rec_stage = r["stage"]
+        self.rec.setText("★ " + r["text"])
+        self.stage_options()
+        self.stage.blockSignals(True)
+        set_combo(self.stage, r["stage"])
+        self.stage.blockSignals(False)
+        self.preview()
+
+    def body(self, stage=None):
+        return {"corners": self.corners, "real": self.real.currentData(), "sim": self.sim.currentData(),
+                "stage": self.stage.currentData() if stage is None else stage, "n": self.n.value(),
+                "caliber": self.cal.value(), "cal_on": self.cal_on.isChecked(), "hand": self.hand.currentData()}
+
+    def click(self, x, y):
+        if len(self.corners) < 4:
+            self.corners.append([x, y])
+            self.preview()
+
+    def undo(self):
+        if self.corners:
+            self.corners.pop()
+        self.preview()
+
+    def last_cal(self):
+        c = self.w.state and self.w.state["settings"].get("sim_corners")
+        if c and len(c) == 4:
+            self.corners = [list(p) for p in c]
+            self.preview()
+        else:
+            self.err.setText("Keine gespeicherte Kalibrierung.")
+
+    def preview(self):
+        self.w.update_draw()
+        self.calhint.setText(f"Scheibe drucken (100 %), aufhängen, dann Eckmarken 1–4 im Bild anklicken "
+                             f"({len(self.corners)}/4)." if len(self.corners) < 4 else
+                             "Kalibriert. Stufe/Distanz ändern aktualisiert die Vorschau.")
+        self.err.setText("")
+        if len(self.corners) < 4:
+            self.geom = None
+            self.bstart.setEnabled(False)
+            for k in (self.k_mmpx, self.k_cpx, self.k_reff):
+                k.setText("–")
+            return
+        r = POST("/api/sim/preview", self.body())
+        if not r.get("ok"):
+            self.err.setText(r.get("error", ""))
+            self.geom = None
+            self.bstart.setEnabled(False)
+            return
+        self.geom, c = r["geom"], r["check"]
+        self.k_mmpx.setText(f"{c['mm_per_px']} mm/px")
+        self.k_cpx.setText(f"{c['circle_px']} px" if c["allowed"] else f"{c['circle_px']} px (min. {self.cfg['min_px']})")
+        self.k_reff.setText(f"{fmt1(c['r_eff'])} mm (Kreis {fmt1(c['d_real'] / 2)} mm)")
+        if not c["allowed"]:
+            self.err.setText("Keine Stufe auswertbar – Kamera näher an die Scheibe." if c["min_stage_ok"] is None
+                             else f"Mit dieser Kamera max. Stufe {c['min_stage_ok'] + 1}.")
+        self.bstart.setEnabled(bool(c["allowed"]))
+
+    def pdf(self, all_):
+        st = "all" if all_ else self.stage.currentData()
+        self.w.open_pdf(f"/sim/pdf?real={self.real.currentData()}&sim={self.sim.currentData()}&stage={st}",
+                        f"lasergun_sim_{self.real.currentData()}m_{self.sim.currentData()}m_{st}.pdf")
+
+    def start(self, stage=None):
+        r = POST("/api/sim/start", self.body(stage))
+        if r.get("error"):
+            self.err.setText(r["error"])
+            self.w.set_mode("simsetup")
+            return
+        self.w.last_hit = 0
+        self.w.set_mode("simrun")
+
+    @staticmethod
+    def mpi_text(st, c):
+        if st["mpi_x"] is None:
+            return "–"
+        t = st["tendency"]
+        return f"{t['dir']} {fmt1(t['mm'])} mm (≈ {t['sim_mm']:g} mm @ {c['sim']:g} m)"
+
+    def update_run(self, s):
+        st, c = s["stats"], s["cfg"]
+        self.run_title.setText(f"Stufe {c['stage'] + 1} · Ø {c['d_sim'] / 10:g} cm @ {c['sim']:g} m "
+                               f"(real {fmt1(c['d_real'])} mm @ {c['real']:g} m)")
+        self.s_hits.setText(f"{st['hits']} / {st['n']}")
+        self.s_n.setText(f"{st['n']} / {c['n']}")
+        self.s_rate.setText(pct(st["rate"]))
+        self.s_mpi.setText(self.mpi_text(st, c))
+        self.s_dev.setText("–" if st["mean_dev"] is None else f"{fmt1(st['mean_dev'])} mm")
+        self.s_shots.setText(" ".join("●" if x["hit"] else "✕" for x in s["shots"]))
+
+    def show_result(self, r):
+        st, c, t = r["stats"], r["cfg"], r["stats"]["tendency"]
+        self.r_title.setText(f"{'Serienergebnis' if r['complete'] else 'Serie abgebrochen'} · Stufe {c['stage'] + 1}"
+                             f" · {c['real']:g}→{c['sim']:g} m")
+        self.r_rate.setText(pct(st["rate"]))
+        self.r_hits.setText(f"{st['hits']} / {st['n']}")
+        self.r_mpi.setText(self.mpi_text(st, c))
+        self.r_dev.setText("–" if st["mean_dev"] is None else f"{fmt1(st['mean_dev'])} mm (Kreisradius {fmt1(c['d_real'] / 2)} mm)")
+        self.r_tend.setText((f"Systematische Ablage {t['dir']}. Deutet auf Abzugs-/Griffehler hin. Typisch: {t['hint']}"
+                             if t and t["systematic"] else "Keine systematische Ablage – Streuung um die Mitte.") if t else "")
+        self.r_rec.setText("★ " + r["rec"]["text"])
+        self.rec_stage = r["rec"]["stage"]
+        self.bnext.setText("Nächste Serie (Stufe halten)" if r["rec"]["stage"] == c["stage"]
+                           else f"Nächste Serie: Stufe {r['rec']['stage'] + 1}")
+
+    def next(self):
+        set_combo(self.stage, self.rec_stage)
+        self.start(self.rec_stage)
+
+    def same(self):
+        r = self.w.state and self.w.state.get("sim_result")
+        self.start(r["cfg"]["stage"] if r else None)
+
+    def back(self):
+        POST("/api/sim/result/clear")
+        self.w.set_mode("simsetup")
+        self.load_rec()
+
+    def overlay(self, p, r, mode, st):
+        g, shots, stats = None, [], None
+        if mode == "simsetup":
+            g = self.geom
+        elif st and st.get("sim"):
+            g, shots, stats = st["sim"]["geom"], st["sim"]["shots"], st["sim"]["stats"]
+        elif st and st.get("sim_result"):
+            g, shots, stats = st["sim_result"]["geom"], st["sim_result"]["shots"], st["sim_result"]["stats"]
+        draw_corners(p, r, self.corners if mode == "simsetup" else (g["corners"] if g else []))
+        if g:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen(C["blue"], 1.5))
+            p.drawPolygon(qpoly(r, g["circle"]))
+            p.setPen(pen(QColor(255, 255, 255, 115), 1.5, [3, 3]))
+            p.drawPolygon(qpoly(r, g["circle_eff"]))
+            if stats and stats.get("mpi_norm") and shots:
+                draw_cross(p, qpt(r, *stats["mpi_norm"]), C["yel"])
+        if mode == "simsetup" and st:
+            for i, h in enumerate(st["test_hits"]):
+                draw_hit(p, r, h, i == len(st["test_hits"]) - 1)
+        for i, s in enumerate(shots):
+            draw_shot(p, r, s, i == len(shots) - 1, C["good"] if s["hit"] else C["acc"])
+
+
+class GameMode:
+    ZC = {"A": C["good"], "B": C["yel"]}
+
+    def __init__(self, w):
+        self.w = w
+        self.cfg = core.wild.config()
+        self.corners, self.geom, self.view, self.eff = [], None, "front", {}
+        self.style = dict(self.cfg["style"])
+        self.sim_wanted = None
+        # Setup
+        self.setup, L = card("Fangschuss")
+        self.sp = QComboBox()
+        for k, v in self.cfg["species"]:
+            self.sp.addItem(v, k)
+        L.addLayout(hrow(lab("Wildart"), self.sp, stretch=[0, 1]))
+        self.vgroup = QButtonGroup(self.setup)
+        vb = []
+        for k, v in self.cfg["views"]:
+            b = btn(v, checkable=True)
+            b.setProperty("view", k)
+            self.vgroup.addButton(b)
+            vb.append(b)
+        self.vgroup.buttonClicked.connect(lambda b: self.set_view(b.property("view")))
+        L.addLayout(hrow(*vb))
+        self.tip = lab()
+        self.tip.setTextFormat(Qt.RichText)
+        L.addWidget(self.tip)
+        self.real, self.sim = QComboBox(), QComboBox()
+        for v in self.cfg["real"]:
+            self.real.addItem(f"{v} m", v)
+        L.addLayout(hrow(lab("Real"), self.real, lab("Sim"), self.sim, stretch=[0, 1, 0, 2]))
+        self.n = QSpinBox()
+        self.n.setRange(1, 50)
+        L.addLayout(hrow(lab("Schuss/Serie"), self.n, stretch=[1, 0]))
+        # Darstellung
+        self.bstyle = btn("▸ Darstellung Silhouette", self.toggle_style)
+        L.addWidget(self.bstyle)
+        self.stylebox = QWidget()
+        S = QVBoxLayout(self.stylebox)
+        S.setContentsMargins(0, 0, 0, 0)
+        self.c_line, self.c_fill, self.c_ov = (btn("", lambda: self.pick("line")), btn("", lambda: self.pick("fill")),
+                                               btn("", lambda: self.pick("ov")))
+        for b in (self.c_line, self.c_fill, self.c_ov):
+            b.setFixedWidth(44)
+        self.w_line = QDoubleSpinBox()
+        self.w_line.setRange(0.2, 2.5)
+        self.w_line.setSingleStep(0.1)
+        self.w_line.setSuffix(" mm")
+        self.fill_on = QCheckBox("Füllung")
+        self.w_ov = QSpinBox()
+        self.w_ov.setRange(1, 10)
+        self.w_ov.setSuffix(" px")
+        S.addLayout(hrow(lab("Druck Umriss"), self.c_line, self.w_line, stretch=[1, 0, 0]))
+        S.addLayout(hrow(self.fill_on, self.c_fill, stretch=[1, 0]))
+        S.addLayout(hrow(lab("Bildschirm"), self.c_ov, self.w_ov, stretch=[1, 0, 0]))
+        S.addWidget(lab("Helle Füllung + dunkler Umriss. Keine roten oder sehr dunklen Flächen im Trefferbereich – "
+                        "sie schlucken den Laserpunkt. Nach Änderung PDF neu drucken."))
+        S.addWidget(btn("Standard", self.style_reset))
+        self.stylebox.setVisible(False)
+        L.addWidget(self.stylebox)
+        L.addLayout(hrow(btn("PDF Übung", lambda: self.pdf(self.ex())), btn("PDF Wildart", lambda: self.pdf(self.sp.currentData())),
+                         btn("PDF alle", lambda: self.pdf("all"))))
+        self.calhint = lab()
+        L.addWidget(self.calhint)
+        L.addLayout(hrow(btn("Ecke zurück", self.undo), btn("Letzte Kalibrierung", self.last_cal)))
+        self.k_scale, self.k_mmpx, self.k_apx = kv(L, "Maßstab"), kv(L, "Auflösung"), kv(L, "Zone A im Bild")
+        self.bstart = btn("Serie starten", self.start, primary=True)
+        L.addWidget(self.bstart)
+        self.err = lab("", "err")
+        L.addWidget(self.err)
+        # Lauf
+        self.run, L = card("Serie läuft")
+        self.run_title = lab()
+        L.addWidget(self.run_title)
+        self.g_pts = lab("0", "big")
+        L.addWidget(self.g_pts)
+        self.g_n = kv(L, "Schuss")
+        self.g_a = kv(L, "A")
+        self.g_b = kv(L, "B")
+        self.g_c, self.g_m = kv(L, "Wild, kein Fangschuss"), kv(L, "Fehlschuss")
+        self.g_mpi, self.g_noise = kv(L, "Treffpunktlage zu A"), kv(L, "Rauschen / Schwelle")
+        self.g_last = lab()
+        L.addWidget(self.g_last)
+        self.g_shots = lab("", "shots")
+        L.addWidget(self.g_shots)
+        L.addWidget(btn("Letzten Schuss löschen", lambda: POST("/api/hit/delete_last")))
+        L.addWidget(btn("Serie abbrechen", lambda: POST("/api/game/stop"), primary=True))
+        # Ergebnis
+        self.res, L = card("Ergebnis")
+        self.r_title = lab()
+        L.addWidget(self.r_title)
+        self.r_rate = lab("–", "big")
+        L.addWidget(self.r_rate)
+        self.r_pts, self.r_cnt, self.r_kill = kv(L, "Punkte"), kv(L, "A / B / Wild / Fehl"), kv(L, "Sofort tödlich (A+B)")
+        self.r_mpi, self.r_dev = kv(L, "Treffpunktlage zu A"), kv(L, "Ø Abstand zu A-Mitte")
+        self.r_adv = lab("", "rec")
+        L.addWidget(self.r_adv)
+        L.addWidget(btn("Nächste Serie (gleiche Übung)", self.again, primary=True))
+        L.addWidget(btn("Andere Übung / Einstellungen", self.back))
+        self.sp.currentIndexChanged.connect(lambda *_: self.options())
+        self.real.currentIndexChanged.connect(lambda *_: self.options())
+        self.sim.currentIndexChanged.connect(lambda *_: self.preview())
+        self.n.valueChanged.connect(lambda *_: self.preview())
+        self.w_line.editingFinished.connect(self.style_save)
+        self.w_ov.valueChanged.connect(lambda *_: self.style_save())
+        self.fill_on.toggled.connect(lambda *_: self.style_save())
+
+    def cards(self):
+        return [self.setup, self.run, self.res]
+
+    def ex(self):
+        return f"{self.sp.currentData()}_{self.view}"
+
+    def init(self, s, style):
+        sp, vw = (s.get("game_ex") or "sau_front").split("_")
+        self.sp.blockSignals(True)
+        self.real.blockSignals(True)
+        set_combo(self.sp, sp)
+        set_combo(self.real, int(round(s["game_real"])))
+        self.sp.blockSignals(False)
+        self.real.blockSignals(False)
+        self.view = vw
+        self.n.setValue(int(s["game_n"]))
+        self.sim_wanted = s["game_sim"]
+        self.style_load(style or self.cfg["style"])
+
+    def enter(self):
+        s = self.w.state and self.w.state["settings"]
+        c = s and (s.get("game_corners") or s.get("sim_corners"))
+        if not self.corners and c and len(c) == 4:
+            self.corners = [list(p) for p in c]
+        self.options()
+
+    # Darstellung
+    def toggle_style(self):
+        v = not self.stylebox.isVisible()
+        self.stylebox.setVisible(v)
+        self.bstyle.setText(("▾" if v else "▸") + " Darstellung Silhouette")
+
+    def style_load(self, st):
+        self.style = dict(self.cfg["style"], **(st or {}))
+        for b, k in ((self.c_line, "line"), (self.c_fill, "fill"), (self.c_ov, "ov")):
+            b.setStyleSheet(f"background:{self.style[k]}; border:1px solid {C['line']};")
+        for wdg, val in ((self.w_line, self.style["line_w"]), (self.w_ov, self.style["ov_w"]),
+                         (self.fill_on, self.style["fill_on"])):
+            wdg.blockSignals(True)
+            if isinstance(wdg, QCheckBox):
+                wdg.setChecked(bool(val))
+            else:
+                wdg.setValue(val)
+            wdg.blockSignals(False)
+
+    def pick(self, key):
+        col = QColorDialog.getColor(QColor(self.style[key]), self.w, "Farbe wählen")
+        if col.isValid():
+            self.style[key] = col.name()
+            self.style_save()
+
+    def style_save(self):
+        self.style.update(line_w=self.w_line.value(), ov_w=self.w_ov.value(), fill_on=self.fill_on.isChecked())
+        r = POST("/api/game/style", self.style)
+        if r.get("ok"):
+            self.style_load(r["style"])
+
+    def style_reset(self):
+        self.style = dict(self.cfg["style"])
+        self.style_load(self.style)
+        self.style_save()
+
+    # Übung / Distanz
+    def set_view(self, v):
+        self.view = v
+        self.options()
+
+    def options(self):
+        for b in self.vgroup.buttons():
+            b.setChecked(b.property("view") == self.view)
+        ex = self.cfg["exercises"][self.ex()]
+        zs = " · ".join(f"<b style='color:{self.ZC[z[0]]}'>{z[0]}</b> {z[1]} ({self.cfg['points'][z[0]]} P.)"
+                        for z in ex["zones"] if z[0] != "C")
+        self.tip.setText(" ".join(ex["tip"]) + "<br>" + zs)
+        want = self.sim_wanted if self.sim_wanted is not None else (self.sim.currentData() or 10)
+        opts = GET(f"/api/game/options?ex={self.ex()}&real={self.real.currentData()}") or []
+        self.eff = {o["sim"]: o["eff"] for o in opts}
+        self.sim.blockSignals(True)
+        self.sim.clear()
+        for o in opts:
+            self.sim.addItem(f"{o['sim']} m ✕" if o["eff"] is None else
+                             f"{o['sim']} → {o['eff']} m" if o["eff"] != o["sim"] else f"{o['sim']} m", o["sim"])
+        sims = [o["sim"] for o in opts]
+        pick = want if want in sims else next((v for v in sims if v >= want), sims[-1] if sims else None)
+        set_combo(self.sim, pick)
+        self.sim.blockSignals(False)
+        self.sim_wanted = None
+        self.preview()
+
+    def body(self):
+        return {"corners": self.corners, "ex": self.ex(), "real": self.real.currentData(),
+                "sim": self.sim.currentData(), "n": self.n.value()}
+
+    def click(self, x, y):
+        if len(self.corners) < 4:
+            self.corners.append([x, y])
+            self.preview()
+
+    def undo(self):
+        if self.corners:
+            self.corners.pop()
+        self.preview()
+
+    def last_cal(self):
+        s = self.w.state and self.w.state["settings"]
+        c = s and (s.get("game_corners") or s.get("sim_corners"))
+        if c and len(c) == 4:
+            self.corners = [list(p) for p in c]
+            self.preview()
+        else:
+            self.err.setText("Keine gespeicherte Kalibrierung.")
+
+    def preview(self):
+        self.w.update_draw()
+        self.calhint.setText(f"PDF drucken (100 %), aufhängen, dann Eckmarken 1–4 im Bild anklicken ({len(self.corners)}/4)."
+                             if len(self.corners) < 4 else "Kalibriert. Übung/Distanz wechseln aktualisiert die Vorschau.")
+        self.err.setText("")
+        sim = self.sim.currentData()
+        eff = self.eff.get(sim, sim)
+        real = self.real.currentData()
+        self.k_scale.setText("passt nicht" if eff is None or not real else f"1:{fmt1(eff / real)} · {real} m ≙ {eff} m")
+        if len(self.corners) < 4:
+            self.geom = None
+            self.bstart.setEnabled(False)
+            self.k_mmpx.setText("–")
+            self.k_apx.setText("–")
+            return
+        r = POST("/api/game/preview", self.body())
+        if not r.get("ok"):
+            self.err.setText(r.get("error", ""))
+            self.geom = None
+            self.bstart.setEnabled(False)
+            return
+        self.geom, c = r["geom"], r["check"]
+        self.k_mmpx.setText(f"{c['mm_per_px']} mm/px")
+        self.k_apx.setText(f"{c['a_px']} px ({fmt1(c['a_mm'])} mm)" if c["allowed"] else f"{c['a_px']} px (min. {self.cfg['min_px']})")
+        if not c["fits"]:
+            self.err.setText("Zonen passen nicht aufs Blatt – größere Sim-Distanz.")
+        elif not c["allowed"]:
+            self.err.setText("Zone A zu klein im Kamerabild – Kamera näher oder kleinere Sim-Distanz.")
+        self.bstart.setEnabled(bool(c["allowed"]))
+
+    def pdf(self, ex):
+        self.w.open_pdf(f"/game/pdf?real={self.real.currentData()}&sim={self.sim.currentData()}&ex={ex}",
+                        f"lasergun_fangschuss_{ex}_{self.real.currentData()}m_{self.sim.currentData()}m.pdf")
+
+    def start(self):
+        r = POST("/api/game/start", self.body())
+        if r.get("error"):
+            self.err.setText(r["error"])
+            self.w.set_mode("gamesetup")
+            return
+        self.w.last_hit = 0
+        self.w.set_mode("gamerun")
+
+    def zname(self, ex, zid):
+        return next((z[1] for z in self.cfg["exercises"][ex]["zones"] if z[0] == zid), zid)
+
+    @staticmethod
+    def mpi(st):
+        if st["mpi_x"] is None:
+            return "–"
+        return (f"{st['dir']} · {'rechts' if st['mpi_x'] >= 0 else 'links'} {fmt1(abs(st['mpi_x']))} cm, "
+                f"{'hoch' if st['mpi_y'] >= 0 else 'tief'} {fmt1(abs(st['mpi_y']))} cm")
+
+    def update_run(self, g, cam, thr):
+        st, c, n = g["stats"], g["cfg"], g["stats"]["count"]
+        self.run_title.setText(f"{c['title']} · {c['real']:g}→{c['sim']:g} m")
+        self.g_pts.setText(f"{st['points']} / {st['max']}")
+        self.g_n.setText(f"{st['n']} / {c['n']}")
+        self.g_a.setText(f"{n['A']}  ({self.zname(c['ex'], 'A')})")
+        has_b = any(z[0] == "B" for z in self.cfg["exercises"][c["ex"]]["zones"])
+        self.g_b.setText(f"{n['B']}  ({self.zname(c['ex'], 'B')})" if has_b else "–")
+        self.g_c.setText(str(n["C"]))
+        self.g_m.setText(str(n["miss"]))
+        self.g_mpi.setText(self.mpi(st))
+        self.g_noise.setText(f"{cam['noise']} / {thr}")
+        last = g["shots"][-1] if g["shots"] else None
+        self.g_last.setText(f"Letzter: {(last['zone'] + ' – ') if last['zone'] else ''}{last['label']} · Peak {last.get('peak') or '–'}"
+                            if last else "")
+        self.g_shots.setText(" ".join(x["zone"] or "✕" for x in g["shots"]))
+
+    def show_result(self, r):
+        st, c, n = r["stats"], r["cfg"], r["stats"]["count"]
+        self.r_title.setText(f"{'Ergebnis' if r['complete'] else 'Abgebrochen'} · {c['title']} · {c['real']:g}→{c['sim']:g} m")
+        self.r_rate.setText("A " + pct(st["rate_a"]))
+        self.r_pts.setText(f"{st['points']} / {st['max']}")
+        self.r_cnt.setText(f"{n['A']} / {n['B']} / {n['C']} / {n['miss']}")
+        self.r_kill.setText(pct(st["rate_kill"]))
+        self.r_mpi.setText(self.mpi(st))
+        self.r_dev.setText("–" if st["mean_dev"] is None else f"{fmt1(st['mean_dev'])} cm (am Stück)")
+        self.r_adv.setText("★ " + r["advice"])
+
+    def again(self):
+        POST("/api/game/result/clear")
+        self.start()
+
+    def back(self):
+        POST("/api/game/result/clear")
+        self.w.set_mode("gamesetup")
+        self.options()
+
+    def overlay(self, p, r, mode, st):
+        g, shots, stats = None, [], None
+        if mode == "gamesetup":
+            g = self.geom
+        elif st and st.get("game"):
+            g, shots, stats = st["game"]["geom"], st["game"]["shots"], st["game"]["stats"]
+        elif st and st.get("game_result"):
+            g, shots, stats = st["game_result"]["geom"], st["game_result"]["shots"], st["game_result"]["stats"]
+        draw_corners(p, r, self.corners if mode == "gamesetup" else (g["corners"] if g else []))
+        if g:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(pen(QColor(63, 182, 255, 130), 1, [4, 4]))
+            p.drawPolygon(qpoly(r, g["frame"]))
+            p.save()
+            clip = qpoly(r, g["frame"])
+            from PySide6.QtGui import QPainterPath
+            path = QPainterPath()
+            path.addPolygon(clip)
+            p.setClipPath(path)
+            w = self.style.get("ov_w", 3)
+            for z in g["zones"]:
+                if z["id"] == "C":
+                    p.setPen(pen(QColor(0, 0, 0, 150), w + 2))
+                    p.drawPolygon(qpoly(r, z["pts"]))
+                    p.setPen(pen(self.style.get("ov", "#00e5ff"), w))
+                    p.drawPolygon(qpoly(r, z["pts"]))
+            for z in g["zones"]:
+                if z["id"] != "C":
+                    ww = max(2, w - 1)
+                    p.setPen(pen(QColor(0, 0, 0, 150), ww + 2))
+                    p.drawPolygon(qpoly(r, z["pts"]))
+                    p.setPen(pen(self.ZC[z["id"]], ww))
+                    p.drawPolygon(qpoly(r, z["pts"]))
+            p.restore()
+            if stats and stats.get("mpi_norm") and shots:
+                draw_cross(p, qpt(r, *stats["mpi_norm"]), C["blue"])
+        if mode == "gamesetup" and st:
+            for i, h in enumerate(st["test_hits"]):
+                draw_hit(p, r, h, i == len(st["test_hits"]) - 1)
+        col = {"A": C["good"], "B": C["yel"], "C": C["orange"]}
+        for i, s in enumerate(shots):
+            draw_shot(p, r, s, i == len(shots) - 1, col.get(s["zone"], C["acc"]))
+
+
+# ---------------------------------------------------------------------------
+# Verlauf
+# ---------------------------------------------------------------------------
+class Chart(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.pts = []
+        self.setMinimumHeight(180)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        W, H = self.width(), self.height()
+        L, R, T, B = 34, 10, 10, 24
+        pw, ph = W - L - R, H - T - B
+        p.setFont(mono(9, False))
+        for v in range(0, 11, 2):
+            y = T + ph - v / 10 * ph
+            p.setPen(QColor(C["line"]))
+            p.drawLine(QPointF(L, y), QPointF(W - R, y))
+            p.setPen(QColor(C["dim"]))
+            p.drawText(QPointF(8, y + 4), str(v))
+        pts = self.pts
+        if not pts:
+            p.setPen(QColor(C["dim"]))
+            p.drawText(self.rect(), Qt.AlignCenter, "Ab 2 Sessions mit Ringscheibe wird ein Verlauf angezeigt.")
+            return
+        X = lambda i: L + (pw / 2 if len(pts) == 1 else i / (len(pts) - 1) * pw)  # noqa: E731
+        Y = lambda v: T + ph - v / 10 * ph  # noqa: E731
+        p.setPen(pen(C["acc"], 2))
+        p.drawPolyline(QPolygonF([QPointF(X(i), Y(s["avg"])) for i, s in enumerate(pts)]))
+        if len(pts) >= 5:
+            mv = []
+            for i in range(len(pts)):
+                w = pts[max(0, i - 4):i + 1]
+                mv.append(QPointF(X(i), Y(sum(s["avg"] for s in w) / len(w))))
+            p.setPen(pen(C["yel"], 1.5, [4, 4]))
+            p.drawPolyline(QPolygonF(mv))
+        p.setBrush(QColor(C["acc"]))
+        p.setPen(Qt.NoPen)
+        for i, s in enumerate(pts):
+            p.drawEllipse(QPointF(X(i), Y(s["avg"])), 3, 3)
+
+
+class Snapshot(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.img, self.sess = None, None
+        self.setMinimumHeight(220)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#000"))
+        if not self.sess:
+            return
+        fw, fh = (self.img.width(), self.img.height()) if self.img else (self.sess.get("frame_w") or 1280,
+                                                                         self.sess.get("frame_h") or 720)
+        s = min(self.width() / fw, self.height() / fh)
+        r = QRectF((self.width() - fw * s) / 2, (self.height() - fh * s) / 2, fw * s, fh * s)
+        if self.img:
+            p.drawImage(r, self.img)
+        p.setRenderHint(QPainter.Antialiasing)
+        for i, t in enumerate(self.sess["targets"]):
+            draw_target(p, r, t, i)
+        hs = self.sess["hits"]
+        for i, h in enumerate(hs):
+            draw_hit(p, r, h, i == len(hs) - 1)
+
+
+def table(headers):
+    t = QTableWidget(0, len(headers))
+    t.setHorizontalHeaderLabels(headers)
+    t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    t.verticalHeader().setVisible(False)
+    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    t.setSelectionBehavior(QAbstractItemView.SelectRows)
+    t.setSelectionMode(QAbstractItemView.SingleSelection)
+    return t
+
+
+def fill(t, rows):
+    t.setRowCount(len(rows))
+    for i, row in enumerate(rows):
+        for j, v in enumerate(row):
+            t.setItem(i, j, QTableWidgetItem(str(v)))
+
+
+class History(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("LaserGun – Verlauf")
+        self.resize(1100, 720)
+        tabs = QTabWidget()
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs)
+        # Sessions
+        w1 = QWidget()
+        h = QHBoxLayout(w1)
+        left = QVBoxLayout()
+        self.chart = Chart()
+        left.addWidget(lab("Entwicklung Ø Ring pro Session (rot), gleitender Schnitt über 5 (gelb)"))
+        left.addWidget(self.chart)
+        self.t_sess = table(["Datum", "Notiz", "Ziele", "Schüsse", "Summe", "Ø"])
+        self.t_sess.itemSelectionChanged.connect(self.show_session)
+        left.addWidget(self.t_sess, 1)
+        h.addLayout(left, 3)
+        det, D = card("Session")
+        self.snap = Snapshot()
+        D.addWidget(self.snap)
+        self.d_info = lab()
+        D.addWidget(self.d_info)
+        D.addWidget(btn("Session löschen", self.del_session))
+        D.addStretch(1)
+        h.addWidget(det, 2)
+        tabs.addTab(w1, "Sessions")
+        # Distanzsimulation
+        w2 = QWidget()
+        v2 = QVBoxLayout(w2)
+        self.sim_recs = lab("", "rec")
+        v2.addWidget(self.sim_recs)
+        self.t_sim = table(["Datum", "Real→Sim", "Stufe", "Treffer", "Quote", "Lage", "Ø Abw."])
+        v2.addWidget(self.t_sim, 1)
+        v2.addWidget(btn("Ausgewählte Serie löschen", self.del_sim))
+        tabs.addTab(w2, "Distanzsimulation")
+        # Fangschuss
+        w3 = QWidget()
+        v3 = QVBoxLayout(w3)
+        self.gm_sum = lab()
+        v3.addWidget(self.gm_sum)
+        self.t_gm = table(["Datum", "Übung", "Real→Sim", "A / B / Wild / Fehl", "A-Quote", "Punkte", "Lage"])
+        v3.addWidget(self.t_gm, 1)
+        v3.addWidget(btn("Ausgewählte Serie löschen", self.del_game))
+        tabs.addTab(w3, "Fangschuss")
+        self.reload()
+
+    def reload(self):
+        self.sessions = GET("/api/sessions") or []
+        fill(self.t_sess, [[fdate(s["started"]), s["note"] or "", s["n_targets"], s["shots"], s["total"],
+                            s["avg"] if s["avg"] is not None else "–"] for s in self.sessions])
+        self.chart.pts = [s for s in reversed(self.sessions) if s["avg"] is not None]
+        self.chart.update()
+        self.sims = GET("/api/sim/series") or []
+        fill(self.t_sim, [[fdate(s["started"]), f"{s['real_m']:g}→{s['sim_m']:g} m", f"{s['stage'] + 1} · Ø {s['d_sim'] / 10:g} cm",
+                           f"{s['n_hits']}/{s['n_shots']}" + ("" if s["complete"] else " (abgebr.)"),
+                           f"{round(s['n_hits'] / s['n_shots'] * 100)} %" if s["n_shots"] else "–",
+                           (("⚠ " if s["tendency"]["systematic"] else "") + f"{s['tendency']['dir']} {s['tendency']['mm']} mm")
+                           if s.get("tendency") else "–", f"{s['mean_dev']} mm" if s["mean_dev"] is not None else "–"]
+                          for s in self.sims])
+        dists = sorted({s["sim_m"] for s in self.sims if s["complete"]})
+        self.sim_recs.setText("\n".join(f"{d:g} m: {GET(f'/api/sim/recommend?sim={d}')['text']}" for d in dists)
+                              or "Noch keine abgeschlossenen Serien.")
+        self.games = GET("/api/game/series") or []
+        ex = core.wild.config()["exercises"]
+        title = lambda e: ex.get(e, {}).get("title", e)  # noqa: E731
+        fill(self.t_gm, [[fdate(s["started"]), title(s["exercise"]), f"{s['real_m']:g}→{s['sim_m']:g} m",
+                          f"{s['n_a']} / {s['n_b']} / {s['n_c']} / {s['n_miss']}" + ("" if s["complete"] else " (abgebr.)"),
+                          f"{round(s['n_a'] / s['n_shots'] * 100)} %" if s["n_shots"] else "–", f"{s['points']}/{5 * s['n_shots']}",
+                          f"{s['dir']} {math.hypot(s['mpi_x'], s['mpi_y']):.1f} cm" if s.get("dir") else "–"]
+                         for s in self.games])
+        by = {}
+        for s in self.games:
+            if s["complete"] and s["n_shots"]:
+                b = by.setdefault(s["exercise"], [0, 0, 0, 0])
+                b[0] += 1
+                b[1] += s["n_shots"]
+                b[2] += s["n_a"]
+                b[3] += s["n_a"] + s["n_b"]
+        self.gm_sum.setText("\n".join(f"{title(e)}: {b[0]} Serien · A {round(b[2] / b[1] * 100)} % · tödlich {round(b[3] / b[1] * 100)} %"
+                                      for e, b in by.items()) or "Noch keine abgeschlossenen Serien.")
+
+    def show_session(self):
+        i = self.t_sess.currentRow()
+        if not (0 <= i < len(self.sessions)):
+            return
+        sid = self.sessions[i]["id"]
+        sess = GET(f"/api/sessions/{sid}")
+        r = RAW(f"/snapshot/{sid}")
+        img = QImage.fromData(r.data) if r.status_code == 200 else None
+        self.snap.img = img if img and not img.isNull() else None
+        self.snap.sess = sess
+        self.snap.update()
+        s = sess["summary"]
+        dur = round((sess["ended"] or sess["started"]) - sess["started"])
+        self.d_info.setText(f"{fdate(sess['started'])}{' · ' + sess['note'] if sess['note'] else ''}\n"
+                            f"Summe {s['total']} · Schüsse {s['shots']} · Ø {s['avg'] if s['avg'] is not None else '–'}"
+                            f" · {dur // 60}:{dur % 60:02d} min")
+        self.cur_sid = sid
+
+    def del_session(self):
+        if getattr(self, "cur_sid", None):
+            DELETE(f"/api/sessions/{self.cur_sid}")
+            self.cur_sid, self.snap.sess = None, None
+            self.snap.update()
+            self.d_info.setText("")
+            self.reload()
+
+    def del_sim(self):
+        i = self.t_sim.currentRow()
+        if 0 <= i < len(self.sims):
+            DELETE(f"/api/sim/series/{self.sims[i]['id']}")
+            self.reload()
+
+    def del_game(self):
+        i = self.t_gm.currentRow()
+        if 0 <= i < len(self.games):
+            DELETE(f"/api/game/series/{self.games[i]['id']}")
+            self.reload()
+
+
+# ---------------------------------------------------------------------------
+# Hauptfenster
+# ---------------------------------------------------------------------------
+class Main(QMainWindow):
+    def __init__(self, web):
+        super().__init__()
+        self.web = web
+        self.state, self.mode, self.last_hit, self.loaded = None, "setup", 0, False
+        self.expo_ts, self.cams = 0, []
+        self.sound = Sound(core.DATA / "sounds")
+        self.setWindowTitle(f"LaserGun {core.VERSION}")
+        self.resize(1400, 860)
+        # Links: Video
+        self.view = VideoView(self.overlay)
+        self.view.clicked.connect(self.on_click)
+        self.stage_hint = lab()
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(8, 8, 4, 8)
+        lv.addWidget(self.view, 1)
+        lv.addWidget(self.stage_hint)
+        # Rechts: Tabs
+        self.free, self.sim, self.game = FreeMode(self), SimMode(self), GameMode(self)
+        tabs = QTabWidget()
+        tabs.addTab(self.scroll(self.training_panel()), "Training")
+        tabs.addTab(self.scroll(self.settings_panel()), "Einstellungen")
+        rw = QWidget()
+        rv = QVBoxLayout(rw)
+        rv.setContentsMargins(4, 8, 8, 8)
+        rv.addWidget(tabs, 1)
+        rv.addWidget(btn("Verlauf öffnen", self.open_history))
+        foot = lab(f"LaserGun {core.VERSION} · © 2026 Christian Holz · GPL-3.0-or-later · ohne Gewährleistung")
+        foot.setAlignment(Qt.AlignCenter)
+        rv.addWidget(foot)
+        rw.setMinimumWidth(360)
+        rw.setMaximumWidth(460)
+        split = QSplitter()
+        split.addWidget(left)
+        split.addWidget(rw)
+        split.setStretchFactor(0, 1)
+        self.setCentralWidget(split)
+        self.cam_info = QLabel()
+        self.statusBar().addWidget(self.cam_info, 1)
+        self.set_mode("setup")
+        # Timer
+        self.t_poll = QTimer(self)
+        self.t_poll.timeout.connect(self.poll)
+        self.t_poll.start(120)
+        self.t_video = QTimer(self)
+        self.t_video.timeout.connect(lambda: self.view.set_frame(core.cam.get_frame()))
+        self.t_video.start(33)
+
+    @staticmethod
+    def scroll(w):
+        s = QScrollArea()
+        s.setWidgetResizable(True)
+        s.setWidget(w)
+        s.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        return s
+
+    def training_panel(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setSpacing(10)
+        self.prog_card, L = card("Programm")
+        self.prog = QComboBox()
+        self.prog.addItem("Freies Training (Ring/Zone)", "free")
+        self.prog.addItem("Distanzsimulation (Kreisstufen)", "sim")
+        self.prog.addItem("Fangschuss (Wild)", "game")
+        self.prog.currentIndexChanged.connect(lambda *_: self.prog_changed())
+        L.addWidget(self.prog)
+        v.addWidget(self.prog_card)
+        for m in (self.free, self.sim, self.game):
+            for c in m.cards():
+                v.addWidget(c)
+        v.addStretch(1)
+        return w
+
+    def settings_panel(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setSpacing(10)
+        # Empfindlichkeit
+        c, L = card("Empfindlichkeit")
+        self.thr, self.area, self.cd = QSlider(Qt.Horizontal), QSlider(Qt.Horizontal), QSlider(Qt.Horizontal)
+        self.thr.setRange(5, 200)
+        self.area.setRange(1, 60)
+        self.cd.setRange(50, 1500)
+        self.cd.setSingleStep(50)
+        self.k_thr, self.k_area, self.k_cd = QLabel(), QLabel(), QLabel()
+        for sl, k, key, txt in ((self.thr, self.k_thr, "threshold", "Schwelle (klein = empfindlich)"),
+                                (self.area, self.k_area, "min_area", "Min. Punktgröße px"),
+                                (self.cd, self.k_cd, "cooldown_ms", "Sperrzeit ms")):
+            k.setObjectName("kvv")
+            L.addLayout(hrow(lab(txt), k, stretch=[1, 0]))
+            L.addWidget(sl)
+            sl.valueChanged.connect(lambda val, k=k: k.setText(str(val)))
+            sl.sliderReleased.connect(lambda sl=sl, key=key: POST("/api/settings", {key: sl.value()}))
+        self.k_noise = kv(L, "Rauschen / letzter Peak")
+        self.snd = QCheckBox("Ton bei Treffer")
+        self.snd.setChecked(True)
+        self.snd.toggled.connect(lambda on: setattr(self.sound, "enabled", on))
+        L.addLayout(hrow(self.snd, btn("Ton testen", self.sound_test), stretch=[1, 0]))
+        L.addWidget(lab("Ohne laufende Session werden Treffer als Test angezeigt – zum Einstellen."))
+        L.addWidget(btn("Testtreffer löschen", lambda: POST("/api/test/clear")))
+        v.addWidget(c)
+        # Kamera
+        c, L = card("Kamera")
+        self.cam_sel = QComboBox()
+        self.cam_sel.activated.connect(lambda *_: self.cam_choose())
+        L.addLayout(hrow(lab("Gerät"), self.cam_sel, stretch=[0, 1]))
+        self.auto = QCheckBox("Auto-Belichtung")
+        L.addWidget(self.auto)
+        self.exp, self.gain = QSlider(Qt.Horizontal), QSlider(Qt.Horizontal)
+        self.exp.setRange(10, 2000)
+        self.exp.setSingleStep(10)
+        self.gain.setRange(0, 255)
+        self.k_exp, self.k_gain = QLabel(), QLabel()
+        self.k_exp.setObjectName("kvv")
+        self.k_gain.setObjectName("kvv")
+        self.exp.valueChanged.connect(lambda v_: self.k_exp.setText(f"{v_} ({v_ / 10:.0f} ms)"))
+        self.gain.valueChanged.connect(lambda v_: self.k_gain.setText(str(v_)))
+        L.addLayout(hrow(lab("Belichtung (×0,1 ms)"), self.k_exp, stretch=[1, 0]))
+        L.addWidget(self.exp)
+        L.addLayout(hrow(lab("Gain"), self.k_gain, stretch=[1, 0]))
+        L.addWidget(self.gain)
+        self.uvc = QSpinBox()
+        self.uvc.setRange(0, 9)
+        self.uvc_row = hrow(lab("uvc-util Gerät"), self.uvc, stretch=[1, 0])
+        L.addLayout(self.uvc_row)
+        L.addWidget(btn("Belichtung anwenden", self.exp_apply, primary=True))
+        L.addWidget(btn("Kamera neu verbinden", self.cam_reconnect))
+        self.exp_msg = lab()
+        L.addWidget(self.exp_msg)
+        L.addWidget(btn("Diagnose / Protokoll anzeigen", self.diag))
+        v.addWidget(c)
+        # Netzwerk
+        c, L = card("Netzwerk")
+        self.net_on = QCheckBox("Im Netzwerk freigeben (andere Rechner, Tablet, Handy)")
+        self.net_on.toggled.connect(self.net_toggle)
+        L.addWidget(self.net_on)
+        self.net_pw = QLineEdit()
+        self.net_pw.setEchoMode(QLineEdit.Password)
+        self.net_pw.setPlaceholderText("Passwort für Bedienung")
+        L.addLayout(hrow(self.net_pw, btn("Setzen", self.net_set_pw), stretch=[1, 0]))
+        self.k_pw = kv(L, "Passwort")
+        L.addWidget(lab("Ohne Passwort können andere Geräte nur zuschauen. Mit Passwort nach Anmeldung volle Bedienung. "
+                        "Unverschlüsseltes HTTP – nur im eigenen Netz."))
+        self.b_pw_clear = btn("Passwort entfernen", lambda: self.net_post({"clear_pw": True}))
+        L.addWidget(self.b_pw_clear)
+        self.net_urls = lab()
+        self.net_urls.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        L.addWidget(self.net_urls)
+        v.addWidget(c)
+        v.addStretch(1)
+        return w
+
+    # --- Modus -------------------------------------------------------------
+    def set_mode(self, m):
+        self.mode = m
+        self.prog_card.setVisible(m in ("setup", "simsetup", "gamesetup"))
+        self.prog.blockSignals(True)
+        set_combo(self.prog, "sim" if m.startswith("sim") else "game" if m.startswith("game") else "free")
+        self.prog.blockSignals(False)
+        vis = {"setup": self.free.setup, "run": self.free.run, "result": self.free.res,
+               "simsetup": self.sim.setup, "simrun": self.sim.run, "simresult": self.sim.res,
+               "gamesetup": self.game.setup, "gamerun": self.game.run, "gameresult": self.game.res}
+        for k, c in vis.items():
+            c.setVisible(k == m)
+        self.update_draw()
+
+    def prog_changed(self):
+        p = self.prog.currentData()
+        if p == "sim":
+            self.set_mode("simsetup")
+            self.sim.enter()
+        elif p == "game":
+            self.set_mode("gamesetup")
+            self.game.enter()
+        else:
+            self.set_mode("setup")
+
+    def update_draw(self):
+        m = self.mode
+        draw = m == "setup" or (m == "simsetup" and len(self.sim.corners) < 4) or (m == "gamesetup" and len(self.game.corners) < 4)
+        self.view.set_draw(draw)
+        if m == "setup":
+            self.stage_hint.setText("Klick ins Bild setzt Polygonpunkte.")
+        elif m == "simsetup" and len(self.sim.corners) < 4:
+            self.stage_hint.setText(f"Eckmarke {len(self.sim.corners) + 1} der Scheibe anklicken.")
+        elif m == "gamesetup" and len(self.game.corners) < 4:
+            self.stage_hint.setText(f"Eckmarke {len(self.game.corners) + 1} der Scheibe anklicken.")
+        else:
+            self.stage_hint.setText("")
+
+    def on_click(self, x, y):
+        if self.mode == "setup":
+            self.free.click(x, y)
+        elif self.mode == "simsetup":
+            self.sim.click(x, y)
+        elif self.mode == "gamesetup":
+            self.game.click(x, y)
+        self.update_draw()
+
+    def overlay(self, p, r):
+        m, st = self.mode, self.state
+        if m.startswith("sim"):
+            self.sim.overlay(p, r, m, st)
+        elif m.startswith("game"):
+            self.game.overlay(p, r, m, st)
+        else:
+            self.free.overlay(p, r, m, st)
+
+    # --- Polling -----------------------------------------------------------
+    def poll(self):
+        if SHOW.is_set():
+            SHOW.clear()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+        try:
+            st = GET("/api/state")
+        except Exception as e:  # noqa: BLE001
+            core.log.warning("state: %s", e)
+            return
+        self.state = st
+        if not self.loaded:
+            self.load_settings(st)
+            self.loaded = True
+            if st["session"]:
+                self.set_mode("run")
+            elif st["sim"]:
+                self.set_mode("simrun")
+            elif st["game"]:
+                self.set_mode("gamerun")
+        c = st["camera"]
+        dev = f" ({c['device']})" if c.get("device") else ""
+        self.cam_info.setText(f"Kamera {c['index']}{dev} · {c['w']}×{c['h']} · {c['fps']} fps"
+                              + (f" · {c['reconnects']}× neu verbunden" if c.get("reconnects") else "")
+                              if c["ok"] else f"⚠ {c['error'] or 'Kamera startet …'}")
+        self.cam_info.setStyleSheet("" if c["ok"] else f"color:{C['acc']}")
+        self.k_noise.setText(f"{c['noise']} / {c['last_peak'] if c['last_peak'] is not None else '–'}")
+        if st.get("expo") and st["expo"]["ts"] > self.expo_ts:
+            self.expo_ts = st["expo"]["ts"]
+            self.exp_msg.setText(("✕ " if st["expo"]["ok"] is False else "✓ ") + st["expo"]["msg"])
+            self.exp_msg.setObjectName("err" if st["expo"]["ok"] is False else "hint")
+            self.exp_msg.setStyleSheet(f"color:{C['acc'] if st['expo']['ok'] is False else C['dim']}")
+        self.update_net(st.get("net"))
+        m = self.mode
+        if m == "run":
+            if not st["session"]:
+                self.set_mode("setup")
+            else:
+                self.free.update_run(st)
+        if m == "simrun":
+            if st["sim"]:
+                self.sim.update_run(st["sim"])
+            elif st["sim_result"]:
+                self.sim.show_result(st["sim_result"])
+                self.set_mode("simresult")
+            else:
+                self.set_mode("simsetup")
+        if m == "gamerun":
+            if st["game"]:
+                self.game.update_run(st["game"], c, self.thr.value())
+            elif st["game_result"]:
+                self.game.show_result(st["game_result"])
+                self.set_mode("gameresult")
+            else:
+                self.set_mode("gamesetup")
+        self.beeps(st)
+
+    def beeps(self, st):
+        m = self.mode
+        if m in ("gamerun", "gameresult"):
+            hs = (st["game"] or st["game_result"] or {}).get("shots", [])
+            last = hs[-1] if hs else None
+            if last and last["id"] > self.last_hit:
+                self.sound.play(10 if last["zone"] == "A" else 6 if last["zone"] == "B" else 0)
+                self.last_hit = last["id"]
+        elif m in ("simrun", "simresult"):
+            hs = (st["sim"] or st["sim_result"] or {}).get("shots", [])
+            last = hs[-1] if hs else None
+            if last and last["id"] > self.last_hit:
+                self.sound.play(10 if last["hit"] else 0)
+                self.last_hit = last["id"]
+        else:
+            hs = st["hits"] if m == "run" else st["test_hits"]
+            last = hs[-1] if hs else None
+            if last and last["id"] > self.last_hit:
+                self.sound.play(last["score"] if m == "run" else None)
+                self.last_hit = last["id"]
+        if not last and m not in ("simresult", "gameresult"):
+            self.last_hit = 0
+
+    def load_settings(self, st):
+        s = st["settings"]
+        for sl, key in ((self.thr, "threshold"), (self.area, "min_area"), (self.cd, "cooldown_ms")):
+            sl.setValue(int(s[key]))
+        self.auto.setChecked(bool(s["auto_exposure"]))
+        self.exp.setValue(int(s["exposure"]))
+        self.gain.setValue(int(s["gain"]))
+        self.uvc.setValue(int(s["uvc_device"]))
+        for i in range(self.uvc_row.count()):
+            wd = self.uvc_row.itemAt(i).widget()
+            if wd:
+                wd.setVisible(st["camctl"]["platform"] == "mac")
+        ctl = st["camctl"]
+        self.exp_msg.setText(ctl["hint"] if not ctl["ok"] else f"Steuerung: {ctl['name']}")
+        self.load_cams()
+        self.sim.init(s)
+        self.game.init(s, st.get("game_style"))
+        self.net_on.blockSignals(True)
+        self.net_on.setChecked(bool(s.get("net_enabled")))
+        self.net_on.blockSignals(False)
+
+    # --- Kamera ------------------------------------------------------------
+    def load_cams(self):
+        s = (self.state or {}).get("settings", core.settings)
+        self.cams = GET("/api/cameras") or []
+        self.cam_sel.clear()
+        if self.cams:
+            for d in self.cams:
+                self.cam_sel.addItem(f"{d['index']} · {d['name']}", d["index"])
+            m = next((d for d in self.cams if s.get("camera_uid") and d["uid"] == s["camera_uid"]), None) or \
+                next((d for d in self.cams if s.get("camera_name") and d["name"] == s["camera_name"]), None)
+            set_combo(self.cam_sel, m["index"] if m else s["camera_index"])
+        else:
+            for i in range(4):
+                self.cam_sel.addItem(str(i), i)
+            set_combo(self.cam_sel, s["camera_index"])
+
+    def cam_body(self):
+        idx = self.cam_sel.currentData()
+        d = next((x for x in self.cams if x["index"] == idx), None)
+        return {"index": idx, "name": d["name"], "uid": d["uid"]} if d else {"index": idx, "name": "", "uid": ""}
+
+    def cam_choose(self):
+        POST("/api/camera", self.cam_body())
+
+    def cam_reconnect(self):
+        cur = self.cam_sel.currentData()
+        self.load_cams()
+        set_combo(self.cam_sel, cur)
+        POST("/api/camera", self.cam_body())
+
+    def exp_apply(self):
+        r = POST("/api/exposure", {"auto": self.auto.isChecked(), "exposure": self.exp.value(),
+                                   "gain": self.gain.value(), "uvc_device": self.uvc.value()})
+        self.exp_msg.setText(("✓ " if r.get("ok") else "✕ ") + (r.get("msg") or ""))
+        self.exp_msg.setStyleSheet(f"color:{C['dim'] if r.get('ok') else C['acc']}")
+
+    def diag(self):
+        d = QDialog(self)
+        d.setWindowTitle("LaserGun – Diagnose")
+        d.resize(900, 600)
+        v = QVBoxLayout(d)
+        t = QPlainTextEdit(RAW("/diag").get_data(as_text=True))
+        t.setReadOnly(True)
+        t.setFont(mono(10, False))
+        v.addWidget(t)
+        v.addWidget(btn("In Zwischenablage kopieren", lambda: QApplication.clipboard().setText(t.toPlainText())))
+        d.show()
+
+    def sound_test(self):
+        self.sound.play(10)
+        QTimer.singleShot(350, lambda: self.sound.play(6))
+        QTimer.singleShot(700, lambda: self.sound.play(0))
+
+    # --- Netzwerk ----------------------------------------------------------
+    def net_post(self, body):
+        r = POST("/api/net", body)
+        if r.get("error"):
+            self.net_urls.setText(r["error"])
+            return
+        self.web.bind(bool(core.settings.get("net_enabled")))
+        self.update_net(GET("/api/state").get("net"))
+
+    def net_toggle(self, on):
+        self.net_post({"enabled": on})
+
+    def net_set_pw(self):
+        self.net_post({"password": self.net_pw.text()})
+        self.net_pw.clear()
+
+    def update_net(self, n):
+        if not n:
+            return
+        self.k_pw.setText("gesetzt – Bedienung mit Anmeldung" if n["has_pw"] else "keins (nur Zuschauen)")
+        self.b_pw_clear.setVisible(n["has_pw"])
+        if self.web.error:
+            self.net_urls.setText(self.web.error)
+        elif n["enabled"] and n["urls"]:
+            self.net_urls.setText("Erreichbar unter:\n" + "\n".join(n["urls"]))
+        else:
+            self.net_urls.setText(f"Nur an diesem Rechner (Browser: http://127.0.0.1:{self.web.port}).")
+
+    # --- Sonstiges ---------------------------------------------------------
+    def open_pdf(self, path, name):
+        r = RAW(path)
+        if r.status_code != 200:
+            self.stage_hint.setText(r.get_data(as_text=True)[:200])
+            return
+        out = core.DATA / "print"
+        out.mkdir(parents=True, exist_ok=True)
+        f = out / name
+        f.write_bytes(r.data)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+
+    def open_history(self):
+        h = History(self)
+        h.show()
+
+    def closeEvent(self, e):
+        self.t_poll.stop()
+        self.t_video.stop()
+        super().closeEvent(e)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("LaserGun")
+    app.setWindowIcon(QIcon(str(BASE / "assets" / "icon.png")))
+    app.setStyleSheet(QSS)
+    print(f"LaserGun {core.VERSION} – © 2026 Christian Holz – GPL-3.0-or-later, ohne Gewährleistung (siehe LICENSE)")
+    core.log.info("Start Desktop %s · OpenCV %s", core.VERSION, core.cv2.__version__)
+    core.log.info("Kameras: %s", core.camdev.list_devices())
+    core.cam.start()
+    web = WebServer()
+    web.bind(bool(core.settings.get("net_enabled")))
+    w = Main(web)
+    w.show()
+    rc = app.exec()
+    core.cam.stop()
+    web.stop()
+    sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,70 @@
+# LaserGun – nicht versionieren: Laufzeitdaten, Zugangsdaten, Erzeugtes
+
+# Laufzeit- und Benutzerdaten (Datenbank, Einstellungen mit Passwort-Hash,
+# Flask-Schlüssel secret.key, Schnappschüsse, Logs, Töne, Druck-PDFs)
+data/
+data.bak-*/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+*.log.*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+
+# Build / Distribution
+build/
+dist/
+*.spec
+
+# Vom Installer im Installationsordner erzeugt
+bin/
+install.json
+LaserGun.cmd
+Deinstallieren.cmd
+lasergun.sh
+uninstall.sh
+
+# Zugangsdaten
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+secrets.*
+credentials*
+
+# IDE / Editor / Betriebssystem
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Lokale Claude-Code-Einstellungen
+.claude/settings.local.json
+
+# Temporäres und Sicherungen
+*.tmp
+*.bak
+*.orig

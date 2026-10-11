@@ -1,0 +1,889 @@
+#!/usr/bin/env python3
+# LaserGun – Dry-Fire-Lasertrainer
+# Copyright (C) 2026 Christian Holz
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. This program is distributed WITHOUT ANY WARRANTY;
+# see the GNU General Public License (LICENSE) for details.
+"""LaserGun – Dry-Fire-Lasertrainer (macOS / Windows / Linux). Start: python run.py"""
+import hashlib
+import ipaddress
+import json
+import logging
+import logging.handlers
+import platform
+import math
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import cv2
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file
+from flask import session as fsession
+
+import circles
+import game as wild
+import storage
+import camctl
+import camdev
+from camera import Camera
+from scoring import Target
+
+BASE = Path(__file__).resolve().parent
+VERSION = (BASE / "VERSION").read_text().strip() if (BASE / "VERSION").exists() else "dev"
+DATA = BASE / "data"
+SNAP = DATA / "snapshots"
+SNAP.mkdir(parents=True, exist_ok=True)
+SETTINGS_FILE = DATA / "settings.json"
+
+DEFAULTS = {
+    "camera_index": 0,     # AVFoundation-Index (0 = oft FaceTime-Kamera, C-400 dann 1)
+    "camera_name": "",     # gewähltes Gerät per Name – Index wird bei jedem Öffnen neu gesucht
+    "camera_uid": "",
+    "threshold": 45,       # Empfindlichkeit: kleiner = empfindlicher
+    "min_area": 3,         # min. Blobgröße in px
+    "cooldown_ms": 250,    # Sperrzeit gegen Doppelzählung
+    "uvc_device": 0,       # uvc-util Geräteindex (uvc-util -d)
+    "auto_exposure": True,
+    "exposure": 400,       # x 0,1 ms -> 400 = 40 ms
+    "gain": 40,
+    # Distanzsimulation
+    "sim_real": 5, "sim_sim": 25, "sim_n": 20, "sim_caliber": 9.0, "sim_cal_on": True,
+    "sim_hand": "R", "sim_corners": None,
+    # Fangschuss
+    "game_ex": "sau_front", "game_real": 3, "game_sim": 10, "game_n": 10, "game_corners": None,
+    "game_style": None,
+    # Netzwerk
+    "net_enabled": False,  # andere Rechner im Netz dürfen zugreifen (gilt nach Neustart)
+    "net_pw": None,        # salt$pbkdf2 – Passwort für Bedienung; ohne = nur Zuschauen
+}
+
+
+def load_settings():
+    s = dict(DEFAULTS)
+    if SETTINGS_FILE.exists():
+        try:
+            s.update(json.loads(SETTINGS_FILE.read_text()))
+        except Exception:  # noqa: BLE001
+            pass
+    return s
+
+
+def save_settings():
+    SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
+
+
+settings = load_settings()
+storage.init()
+
+# --- Protokoll (data/lasergun.log, rotierend) – für Diagnose von Kamera-/Startproblemen ---
+LOG_FILE = DATA / "lasergun.log"
+_fh = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+_fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+logging.getLogger("lasergun").addHandler(_fh)
+logging.getLogger("lasergun").setLevel(logging.INFO)
+log = logging.getLogger("lasergun.app")
+
+lock = threading.Lock()
+session = None   # {"id", "started", "note", "targets": [Target]}
+hits = []        # Treffer der laufenden Session
+test_hits = []   # Treffer ohne Session (zum Einstellen)
+_seq = 0
+sim = None         # laufende Serie Distanzsimulation
+sim_result = None  # letzte abgeschlossene Serie (für Ergebnisanzeige)
+gm = None          # laufende Fangschuss-Serie
+gm_result = None
+
+
+def classify(nx, ny):
+    """Treffer dem Ziel mit dem höchsten Wert zuordnen (bei Überlappung)."""
+    best_i, best_s = None, None
+    for i, t in enumerate(session["targets"]):
+        if t.contains(nx, ny):
+            s = t.score(nx, ny)
+            if best_i is None or (s is not None and (best_s is None or s > best_s)):
+                best_i, best_s = i, s
+    return best_i, best_s
+
+
+def on_hit(nx, ny, peak):
+    global _seq
+    with lock:
+        _seq += 1
+        h = {"id": _seq, "x": round(nx, 5), "y": round(ny, 5), "ts": time.time(),
+             "peak": peak, "target": None, "score": None}
+        if sim:
+            sim_shot(h)
+        elif gm:
+            gm_shot(h)
+        elif session:
+            h["target"], h["score"] = classify(nx, ny)
+            h["db_id"] = storage.add_hit(session["id"], h)
+            hits.append(h)
+        else:
+            test_hits.append(h)
+            del test_hits[:-25]
+
+
+def sim_shot(h):
+    """Schuss der laufenden Simulations-Serie verbuchen (lock gehalten)."""
+    c = sim["cfg"]
+    dx, dy = sim["geo"].to_mm(h["x"], h["y"])
+    s = {"id": h["id"], "x": h["x"], "y": h["y"], "ts": h["ts"],
+         "dx": round(dx, 2), "dy": round(dy, 2), "hit": math.hypot(dx, dy) <= c["r_eff"]}
+    s["db_id"] = storage.sim_add_shot(sim["id"], s)
+    sim["shots"].append(s)
+    if len(sim["shots"]) >= c["n"]:
+        sim_close(True)
+
+
+def gm_shot(h):
+    """Schuss der laufenden Fangschuss-Serie verbuchen (lock gehalten)."""
+    s = {"id": h["id"], "x": h["x"], "y": h["y"], "ts": h["ts"], "peak": h["peak"], **gm["geo"].shot(h["x"], h["y"])}
+    s["db_id"] = storage.game_add_shot(gm["id"], s)
+    gm["shots"].append(s)
+    if len(gm["shots"]) >= gm["cfg"]["n"]:
+        gm_close(True)
+
+
+def gm_pub(s):
+    return {k: s.get(k) for k in ("id", "x", "y", "zone", "points", "label", "dx", "dy", "peak")}
+
+
+def gm_stats():
+    st = wild.series_stats(gm["shots"])
+    st["mpi_norm"] = gm["geo"].mpi_norm(st)
+    return st
+
+
+def gm_close(complete):
+    global gm, gm_result
+    c = gm["cfg"]
+    st = gm_stats()
+    storage.game_finish(gm["id"], time.time(), st, complete)
+    gm_result = {"id": gm["id"], "cfg": c, "stats": st, "complete": complete, "geom": gm["geom"],
+                 "shots": [gm_pub(x) for x in gm["shots"]],
+                 "advice": wild.advice(storage.game_list(True), c["ex"], c["real"], c["sim"])}
+    gm = None
+
+
+def gm_public():
+    if not gm:
+        return None
+    return {"id": gm["id"], "cfg": gm["cfg"], "geom": gm["geom"], "stats": gm_stats(),
+            "shots": [gm_pub(s) for s in gm["shots"]]}
+
+
+def sim_stats(shots, c):
+    return circles.series_stats(shots, c["stage"], c["real"], c["sim"], c["caliber"], c["cal_on"], c["hand"])
+
+
+def sim_close(complete):
+    """Serie beenden, speichern, Ergebnis + Empfehlung bereitstellen (lock gehalten)."""
+    global sim, sim_result
+    c = sim["cfg"]
+    st = sim_stats(sim["shots"], c)
+    st["mpi_norm"] = mpi_norm(sim["geo"], st)
+    storage.sim_finish(sim["id"], time.time(), st, complete)
+    rec = circles.recommend(storage.sim_list(True), c["sim"])
+    sim_result = {"id": sim["id"], "cfg": c, "stats": st, "rec": rec, "complete": complete,
+                  "geom": sim["geom"], "shots": [sim_pub(x) for x in sim["shots"]]}
+    sim = None
+
+
+def mpi_norm(geo, st):
+    if st["mpi_x"] is None:
+        return None
+    cx, cy = circles.CENTER_MM
+    return geo.to_norm([(cx + st["mpi_x"], cy - st["mpi_y"])])[0]
+
+
+def sim_pub(s):
+    return {k: s[k] for k in ("id", "x", "y", "dx", "dy", "hit")}
+
+
+def sim_cfg(b):
+    """Serien-Konfiguration aus Request + Settings."""
+    real = float(b.get("real", settings["sim_real"]))
+    simd = float(b.get("sim", settings["sim_sim"]))
+    if simd <= real:
+        raise ValueError("Simulierte Distanz muss größer als die reale sein.")
+    stage = circles.clamp_stage(b.get("stage", 0))
+    cal_on = bool(b.get("cal_on", settings["sim_cal_on"]))
+    caliber = max(4.0, min(12.0, float(b.get("caliber", settings["sim_caliber"]))))
+    return {"real": real, "sim": simd, "stage": stage, "cal_on": cal_on, "caliber": caliber,
+            "hand": "L" if b.get("hand", settings["sim_hand"]) == "L" else "R",
+            "n": max(5, min(100, int(b.get("n", settings["sim_n"])))),
+            "d_sim": circles.STAGES[stage], "d_real": round(circles.d_real(stage, real, simd), 2),
+            "r_eff": circles.r_eff(stage, real, simd, caliber, cal_on)}
+
+
+EXPO = {"msg": "", "ok": None, "ts": 0}     # letzter Belichtungsstatus (für die Anzeige)
+
+
+def _expo_apply(tag):
+    ok, msg = apply_exposure()
+    vok, vmsg = camctl.verify(settings, cam)
+    EXPO.update(ok=ok if vok is None else (ok and vok), ts=time.time(),
+                msg=f"{msg[:120]} · {vmsg}" if vok is not None else msg[:160])
+    log.info("Belichtung (%s): %s | %s", tag, msg[:200], vmsg)
+    return ok, vok
+
+
+def _on_cam_open():
+    """Nach jedem (Neu-)Verbinden: manuelle Belichtung setzen und prüfen.
+    AVFoundation/Treiber setzen die Kamera beim Start teils zurück -> nach 1,5 s und 4 s erneut, bis sie sitzt."""
+    if settings["auto_exposure"] or not camctl.tool()[0]:
+        return
+
+    def run():
+        for i, delay in enumerate((0, 1.5, 4.0)):
+            time.sleep(delay)
+            if not cam.ok:
+                return
+            ok, vok = _expo_apply(f"Start {i + 1}")
+            if ok and vok is not False and i >= 1:
+                return
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _resolve_cam():
+    idx, found, devs = camdev.resolve(settings.get("camera_name"), settings.get("camera_uid"), settings["camera_index"])
+    name = next((d["name"] for d in devs if d["index"] == idx), "")
+    if found is False:
+        log.warning("Gespeicherte Kamera '%s' nicht gefunden – nutze Index %s. Geräte: %s",
+                    settings.get("camera_name"), idx, [d["name"] for d in devs])
+    return idx, name
+
+
+cam = Camera(settings["camera_index"], on_hit=on_hit, on_open=_on_cam_open, resolver=_resolve_cam)
+
+
+def apply_detection():
+    cam.threshold = int(settings["threshold"])
+    cam.min_area = int(settings["min_area"])
+    cam.cooldown = int(settings["cooldown_ms"]) / 1000
+
+
+def apply_exposure():
+    return camctl.apply(settings, cam)
+
+
+apply_detection()
+app = Flask(__name__)
+BIND = {"host": "127.0.0.1", "port": 5001}      # tatsächlich gebundene Adresse (main)
+SECRET_FILE = DATA / "secret.key"
+if not SECRET_FILE.exists():
+    SECRET_FILE.write_bytes(secrets.token_bytes(32))
+app.secret_key = SECRET_FILE.read_bytes()
+app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_HTTPONLY=True)
+
+
+# --- Netzwerkzugriff -----------------------------------------------------------
+def is_local():
+    try:
+        return ipaddress.ip_address((request.remote_addr or "").split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _pw_hash(pw, salt=None):
+    salt = salt or secrets.token_hex(8)
+    return f"{salt}${hashlib.pbkdf2_hmac('sha256', pw.encode(), salt.encode(), 200_000).hex()}"
+
+
+def _pw_ok(pw):
+    stored = settings.get("net_pw")
+    return bool(stored) and secrets.compare_digest(_pw_hash(pw, stored.split("$", 1)[0]), stored)
+
+
+def role():
+    """local = am Rechner selbst · control = im Netz angemeldet · viewer = im Netz, nur Zuschauen."""
+    if is_local():
+        return "local"
+    pw = settings.get("net_pw")
+    if pw and fsession.get("auth") == pw[-16:]:
+        return "control"
+    return "viewer"
+
+
+def lan_urls():
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))          # kein Paket – nur Routing-Auswahl
+        ips.add(s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    urls = [f"http://{ip}:{BIND['port']}" for ip in sorted(ips) if not ip.startswith(("127.", "169.254."))]
+    host = socket.gethostname()
+    if host and "." not in host and sys.platform == "darwin":
+        host += ".local"
+    return urls + ([f"http://{host}:{BIND['port']}"] if host else [])
+
+
+def net_public():
+    lan_bound = BIND["host"] not in ("127.0.0.1", "localhost", "::1")
+    return {"enabled": bool(settings.get("net_enabled")), "bound": BIND["host"], "has_pw": bool(settings.get("net_pw")),
+            "urls": lan_urls() if lan_bound else [], "restart": bool(settings.get("net_enabled")) != lan_bound,
+            "can_restart": True}
+
+
+def settings_public():
+    return {k: v for k, v in settings.items() if k not in ("net_pw",)}
+
+
+@app.before_request
+def guard():
+    if is_local():
+        return None
+    if not settings.get("net_enabled"):
+        return Response("LaserGun: Netzwerkzugriff ist deaktiviert (am Rechner unter 'Netzwerk' freigeben).",
+                        403, mimetype="text/plain; charset=utf-8")
+    if request.path in ("/login", "/logout") or request.path.startswith("/static/"):
+        return None
+    if request.path in ("/api/net", "/api/restart"):
+        return jsonify(error="Nur am Rechner selbst."), 403
+    if role() == "control" or request.method in ("GET", "HEAD"):
+        return None
+    return jsonify(error="Nur Zuschauer – für Bedienung anmelden."), 403
+
+
+app.context_processor(lambda: {"version": VERSION, "role": role(), "has_pw": bool(settings.get("net_pw"))})
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    err = ""
+    if request.method == "POST":
+        if _pw_ok(request.form.get("pw", "")):
+            fsession["auth"] = settings["net_pw"][-16:]
+            fsession.permanent = True
+            return redirect("/")
+        time.sleep(1.0)                               # Bremse gegen Durchprobieren
+        err = "Falsches Passwort." if settings.get("net_pw") else "Kein Passwort gesetzt – nur Zuschauen möglich."
+    return render_template("login.html", err=err)
+
+
+@app.get("/logout")
+def logout():
+    fsession.pop("auth", None)
+    return redirect("/")
+
+
+@app.get("/license")
+def license_page():
+    p = BASE / "LICENSE"
+    return Response(p.read_text(encoding="utf-8") if p.exists() else "GPL-3.0-or-later",
+                    mimetype="text/plain; charset=utf-8")
+
+
+@app.post("/api/net")
+def api_net():
+    b = request.get_json(force=True)
+    if "enabled" in b:
+        settings["net_enabled"] = bool(b["enabled"])
+    if b.get("clear_pw"):
+        settings["net_pw"] = None
+    elif b.get("password"):
+        pw = str(b["password"])
+        if len(pw) < 4:
+            return jsonify(error="Passwort mindestens 4 Zeichen."), 400
+        settings["net_pw"] = _pw_hash(pw)
+    save_settings()
+    return jsonify(ok=True, net=net_public())
+
+
+def _restart():
+    time.sleep(0.6)
+    cam.stop()
+    args = [sys.executable, str(BASE / "run.py"), "--no-browser", "--restart"]
+    if os.name == "nt":
+        subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        os._exit(0)
+    for fd in range(3, 4096):              # Server-Socket (von Werkzeug vererbbar gesetzt) nicht mitnehmen
+        try:
+            os.set_inheritable(fd, False)
+        except OSError:
+            pass
+    os.execv(sys.executable, args)
+
+
+@app.post("/api/restart")
+def api_restart():
+    threading.Thread(target=_restart, daemon=True).start()
+    return jsonify(ok=True)
+
+
+def session_public():
+    if not session:
+        return None
+    return {"id": session["id"], "started": session["started"], "note": session["note"],
+            "targets": [t.to_dict() for t in session["targets"]]}
+
+
+def sim_public():
+    if not sim:
+        return None
+    st = sim_stats(sim["shots"], sim["cfg"])
+    st["mpi_norm"] = mpi_norm(sim["geo"], st)
+    return {"id": sim["id"], "cfg": sim["cfg"], "geom": sim["geom"], "stats": st,
+            "shots": [sim_pub(s) for s in sim["shots"]]}
+
+
+def pub(h):
+    return {k: h[k] for k in ("id", "x", "y", "target", "score", "peak")}
+
+
+# --- Seiten ----------------------------------------------------------------
+@app.get("/")
+def index():
+    return render_template("index.html", sim_cfg=circles.config(), game_cfg=wild.config())
+
+
+@app.get("/history")
+def history():
+    return render_template("history.html", game_cfg=wild.config())
+
+
+@app.get("/frame.jpg")
+def frame_jpg():
+    """Einzelbild – zuverlässiger als MJPEG (Safari/WLAN)."""
+    jpg = cam.get_jpeg()
+    if not jpg:
+        abort(503)
+    return Response(jpg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/video")
+def video():
+    def gen():
+        while True:
+            jpg = cam.get_jpeg()
+            if jpg:
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+            time.sleep(1 / 30)
+    return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+# --- Live-API ----------------------------------------------------------------
+@app.get("/api/state")
+def api_state():
+    with lock:
+        return jsonify(session=session_public(),
+                       hits=[pub(h) for h in hits],
+                       test_hits=[pub(h) for h in test_hits],
+                       sim=sim_public(), sim_result=sim_result, game=gm_public(), game_result=gm_result,
+                       game_style=wild.style_norm(settings.get("game_style")),
+                       camera=cam.status(), settings=settings_public(), uvc=camctl.tool()[0],
+                       access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
+                       net=net_public() if is_local() else None,
+                       camctl={"ok": camctl.tool()[0], "name": camctl.tool()[1], "hint": camctl.tool()[2],
+                               "platform": camctl.PLATFORM},
+                       expo=EXPO)
+
+
+@app.post("/api/fit")
+def api_fit():
+    fw, fh = cam.size
+    return jsonify(Target.from_dict(request.get_json(force=True), fw, fh).to_dict())
+
+
+@app.get("/api/targets/last")
+def api_last_targets():
+    fw, fh = cam.size
+    return jsonify([Target.from_dict(d, fw, fh).to_dict() for d in storage.last_targets()])
+
+
+@app.post("/api/session/start")
+def api_start():
+    global session
+    body = request.get_json(force=True)
+    fw, fh = cam.size
+    tl = [t for t in (Target.from_dict(d, fw, fh) for d in body.get("targets", [])) if t.valid]
+    if not tl:
+        return jsonify(error="Kein gültiges Ziel (mind. 3 Punkte)."), 400
+    with lock:
+        if session or sim or gm:
+            return jsonify(error="Session/Serie läuft bereits."), 409
+        note = (body.get("note") or "").strip()[:200]
+        started = time.time()
+        sid = storage.create_session(started, note, [t.to_dict() for t in tl], fw, fh)
+        frame = cam.get_frame()
+        if frame is not None:
+            cv2.imwrite(str(SNAP / f"{sid}.jpg"), frame)
+        session = {"id": sid, "started": started, "note": note, "targets": tl}
+        hits.clear()
+        test_hits.clear()
+    return jsonify(ok=True, id=sid)
+
+
+@app.post("/api/session/stop")
+def api_stop():
+    global session
+    with lock:
+        if not session:
+            return jsonify(error="Keine Session aktiv."), 400
+        sid = session["id"]
+        targets = [t.to_dict() for t in session["targets"]]
+        storage.end_session(sid, time.time())
+        session = None
+        hits.clear()
+    return jsonify(ok=True, summary=storage.get_summary(sid), targets=targets)
+
+
+@app.post("/api/hit/delete_last")
+def api_delete_last():
+    with lock:
+        if sim and sim["shots"]:
+            storage.sim_delete_shot(sim["shots"].pop()["db_id"])
+        elif gm and gm["shots"]:
+            storage.game_delete_shot(gm["shots"].pop()["db_id"])
+        elif session and hits:
+            storage.delete_hit(hits.pop()["db_id"])
+        elif test_hits:
+            test_hits.pop()
+    return jsonify(ok=True)
+
+
+@app.post("/api/test/clear")
+def api_test_clear():
+    with lock:
+        test_hits.clear()
+    return jsonify(ok=True)
+
+
+@app.post("/api/settings")
+def api_settings():
+    b = request.get_json(force=True)
+    for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)):
+        if key in b:
+            settings[key] = max(lo, min(hi, int(b[key])))
+    apply_detection()
+    save_settings()
+    return jsonify(ok=True, settings=settings_public())
+
+
+@app.get("/api/cameras")
+def api_cameras():
+    return jsonify(camdev.list_devices())
+
+
+@app.post("/api/camera")
+def api_camera():
+    b = request.get_json(force=True)
+    idx = int(b.get("index", settings["camera_index"]))
+    settings["camera_index"] = idx
+    if "name" in b:
+        settings["camera_name"] = str(b.get("name") or "")
+        settings["camera_uid"] = str(b.get("uid") or "")
+    save_settings()
+    log.info("Kamera gewählt: Index %s %s", idx, settings.get("camera_name") or "")
+    cam.switch(idx)
+    return jsonify(ok=True)
+
+
+@app.get("/diag")
+def diag():
+    if not is_local():
+        abort(403)
+    lines = [f"LaserGun {VERSION} · {platform.platform()} · Python {platform.python_version()} · OpenCV {cv2.__version__}",
+             f"Kamera: {json.dumps(cam.status(), ensure_ascii=False)}",
+             f"Geräte: {json.dumps(camdev.list_devices(), ensure_ascii=False)}",
+             f"Belichtung: {json.dumps(EXPO, ensure_ascii=False)} · Steuerung {camctl.tool()}",
+             "Einstellungen: " + json.dumps({k: settings.get(k) for k in ("camera_index", "camera_name", "uvc_device",
+                                            "auto_exposure", "exposure", "gain", "threshold", "min_area",
+                                            "cooldown_ms")}, ensure_ascii=False),
+             "", "---- Protokoll (letzte 300 Zeilen) ----"]
+    tail = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-300:] if LOG_FILE.exists() else []
+    return Response("\n".join(lines + tail), mimetype="text/plain; charset=utf-8")
+
+
+@app.post("/api/exposure")
+def api_exposure():
+    b = request.get_json(force=True)
+    settings["auto_exposure"] = bool(b.get("auto", settings["auto_exposure"]))
+    for key in ("exposure", "gain", "uvc_device"):
+        if key in b:
+            settings[key] = int(b[key])
+    save_settings()
+    ok, vok = _expo_apply("manuell")
+    return jsonify(ok=bool(ok and vok is not False), msg=EXPO["msg"])
+
+
+# --- Distanzsimulation -------------------------------------------------------------
+def _sim_prepare(b):
+    cfg = sim_cfg(b)
+    fw, fh = cam.size
+    geo = circles.PaperGeometry(b.get("corners") or [], fw, fh)
+    chk = geo.check(cfg["stage"], cfg["real"], cfg["sim"], cfg["caliber"], cfg["cal_on"])
+    geom = geo.geom(cfg["stage"], cfg["real"], cfg["sim"], cfg["caliber"], cfg["cal_on"])
+    return cfg, geo, chk, geom
+
+
+@app.post("/api/sim/preview")
+def api_sim_preview():
+    try:
+        cfg, _, chk, geom = _sim_prepare(request.get_json(force=True))
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e))
+    return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
+
+
+@app.post("/api/sim/start")
+def api_sim_start():
+    global sim, sim_result
+    b = request.get_json(force=True)
+    try:
+        cfg, geo, chk, geom = _sim_prepare(b)
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    if not chk["allowed"]:
+        return jsonify(error=f"Kreis nur {chk['circle_px']} px groß (min. {circles.MIN_CIRCLE_PX} px). "
+                             "Kamera näher/zoomen oder größere Stufe."), 400
+    with lock:
+        if session or sim or gm:
+            return jsonify(error="Session/Serie läuft bereits."), 409
+        settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
+                        sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
+        save_settings()
+        sid = storage.sim_create(time.time(), cfg)
+        sim = {"id": sid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
+        sim_result = None
+        test_hits.clear()
+    return jsonify(ok=True, id=sid, check=chk)
+
+
+@app.post("/api/sim/stop")
+def api_sim_stop():
+    global sim
+    with lock:
+        if not sim:
+            return jsonify(error="Keine Serie aktiv."), 400
+        if sim["shots"]:
+            sim_close(False)
+        else:
+            storage.sim_delete(sim["id"])
+            sim = None
+    return jsonify(ok=True)
+
+
+@app.post("/api/sim/result/clear")
+def api_sim_result_clear():
+    global sim_result
+    with lock:
+        sim_result = None
+    return jsonify(ok=True)
+
+
+@app.get("/api/sim/recommend")
+def api_sim_recommend():
+    simd = float(request.args.get("sim", settings["sim_sim"]))
+    return jsonify(circles.recommend(storage.sim_list(True), simd))
+
+
+@app.get("/api/sim/series")
+def api_sim_series():
+    return jsonify(storage.sim_list())
+
+
+@app.get("/api/sim/series/<int:sid>")
+def api_sim_series_one(sid):
+    s = storage.sim_get(sid)
+    return jsonify(s) if s else (jsonify(error="nicht gefunden"), 404)
+
+
+@app.delete("/api/sim/series/<int:sid>")
+def api_sim_series_delete(sid):
+    if sim and sim["id"] == sid:
+        return jsonify(error="Serie läuft noch."), 409
+    storage.sim_delete(sid)
+    return jsonify(ok=True)
+
+
+@app.get("/sim/pdf")
+def sim_pdf():
+    real = int(request.args.get("real", settings["sim_real"]))
+    simd = int(request.args.get("sim", settings["sim_sim"]))
+    if simd <= real:
+        abort(400)
+    st = request.args.get("stage", "all")
+    stages = list(range(len(circles.STAGES))) if st == "all" else [circles.clamp_stage(st)]
+    name = f"lasergun_{real}m_sim{simd}m_{'alle' if st == 'all' else 'stufe' + str(stages[0] + 1)}.pdf"
+    return Response(circles.pdf(real, simd, stages), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{name}"'})
+
+
+# --- Fangschuss -------------------------------------------------------------------
+def _gm_prepare(b):
+    ex = b.get("ex", settings["game_ex"])
+    wild.get(ex)
+    real = float(b.get("real", settings["game_real"]))
+    sim_req = float(b.get("sim", settings["game_sim"]))
+    simd = wild.eff_sim(wild.get(ex), real, sim_req)
+    if simd is None:
+        raise ValueError("Übung passt bei dieser realen Distanz auf keinen Maßstab.")
+    fw, fh = cam.size
+    geo = wild.GameGeometry(ex, b.get("corners") or [], fw, fh, real, simd)
+    cfg = {"ex": ex, "title": geo.ex["title"], "real": real, "sim": simd, "sim_req": sim_req,
+           "scale": round(1 / geo.k, 2),
+           "n": max(1, min(50, int(b.get("n", settings["game_n"]))))}
+    return cfg, geo, geo.check(), geo.geom()
+
+
+@app.get("/api/game/options")
+def api_game_options():
+    ex = wild.get(request.args.get("ex", settings["game_ex"]))
+    real = float(request.args.get("real", settings["game_real"]))
+    return jsonify([{"sim": s, "eff": wild.eff_sim(ex, real, s)} for s in wild.SIM_DISTS if s >= real])
+
+
+@app.post("/api/game/style")
+def api_game_style():
+    settings["game_style"] = wild.style_norm(request.get_json(force=True))
+    save_settings()
+    return jsonify(ok=True, style=settings["game_style"])
+
+
+@app.post("/api/game/preview")
+def api_game_preview():
+    try:
+        cfg, _, chk, geom = _gm_prepare(request.get_json(force=True))
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e))
+    return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
+
+
+@app.post("/api/game/start")
+def api_game_start():
+    global gm, gm_result
+    try:
+        cfg, geo, chk, geom = _gm_prepare(request.get_json(force=True))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    if not chk["fits"]:
+        return jsonify(error="Zonen passen bei diesem Maßstab nicht aufs Blatt – größere simulierte Distanz."), 400
+    if not chk["allowed"]:
+        return jsonify(error=f"Zone A nur {chk['a_px']} px (min. {wild.MIN_ZONE_PX} px). Kamera näher oder kleinere Sim-Distanz."), 400
+    with lock:
+        if session or sim or gm:
+            return jsonify(error="Session/Serie läuft bereits."), 409
+        settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
+                        game_corners=geo.corners)
+        save_settings()
+        gid = storage.game_create(time.time(), cfg)
+        gm = {"id": gid, "cfg": cfg, "geo": geo, "geom": geom, "shots": []}
+        gm_result = None
+        test_hits.clear()
+    return jsonify(ok=True, id=gid)
+
+
+@app.post("/api/game/stop")
+def api_game_stop():
+    global gm
+    with lock:
+        if not gm:
+            return jsonify(error="Keine Serie aktiv."), 400
+        if gm["shots"]:
+            gm_close(False)
+        else:
+            storage.game_delete(gm["id"])
+            gm = None
+    return jsonify(ok=True)
+
+
+@app.post("/api/game/result/clear")
+def api_game_result_clear():
+    global gm_result
+    with lock:
+        gm_result = None
+    return jsonify(ok=True)
+
+
+@app.get("/api/game/series")
+def api_game_series():
+    return jsonify(storage.game_list())
+
+
+@app.delete("/api/game/series/<int:gid>")
+def api_game_series_delete(gid):
+    if gm and gm["id"] == gid:
+        return jsonify(error="Serie läuft noch."), 409
+    storage.game_delete(gid)
+    return jsonify(ok=True)
+
+
+@app.get("/game/pdf")
+def game_pdf():
+    real = float(request.args.get("real", settings["game_real"]))
+    simd = float(request.args.get("sim", settings["game_sim"]))
+    ex = request.args.get("ex", settings["game_ex"])
+    ids = wild.ORDER if ex == "all" else [e for e in wild.ORDER if e.startswith(ex + "_")] or [ex]
+    try:
+        data = wild.pdf(ids, real, simd, settings.get("game_style"))
+    except ValueError as e:
+        return Response(str(e), status=400, mimetype="text/plain")
+    name = f"lasergun_fangschuss_{ex}_{real:g}m_sim{simd:g}m.pdf"
+    return Response(data, mimetype="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
+
+
+# --- Verlauf -------------------------------------------------------------------
+@app.get("/api/sessions")
+def api_sessions():
+    return jsonify(storage.list_sessions())
+
+
+@app.get("/api/sessions/<int:sid>")
+def api_session(sid):
+    s = storage.get_session(sid)
+    return jsonify(s) if s else (jsonify(error="nicht gefunden"), 404)
+
+
+@app.delete("/api/sessions/<int:sid>")
+def api_session_delete(sid):
+    if session and session["id"] == sid:
+        return jsonify(error="Session läuft noch."), 409
+    storage.delete_session(sid)
+    (SNAP / f"{sid}.jpg").unlink(missing_ok=True)
+    return jsonify(ok=True)
+
+
+@app.get("/snapshot/<int:sid>")
+def snapshot(sid):
+    p = SNAP / f"{sid}.jpg"
+    if not p.exists():
+        abort(404)
+    return send_file(p, mimetype="image/jpeg")
+
+
+def main():
+    log.info("Start LaserGun %s · %s · Python %s · OpenCV %s", VERSION, platform.platform(),
+             platform.python_version(), cv2.__version__)
+    log.info("Kameras: %s", camdev.list_devices())
+    cam.start()          # Belichtung setzt _on_cam_open nach dem Verbinden
+    host = os.environ.get("HOST") or ("0.0.0.0" if settings.get("net_enabled") else "127.0.0.1")
+    port = int(os.environ.get("PORT", 5001))   # 5000 ist unter macOS von AirPlay belegt
+    BIND.update(host=host, port=port)
+    print(f"LaserGun {VERSION} – © 2026 Christian Holz – GPL-3.0-or-later, ohne Gewährleistung (siehe LICENSE)")
+    print(f"Läuft: http://127.0.0.1:{port}  (Fenster schließen = beenden)")
+    if host != "127.0.0.1":
+        for u in lan_urls():
+            print(f"  im Netzwerk: {u}")
+    app.run(host=host, port=port, threaded=True, use_reloader=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1000 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LaserGun – Training</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon.png">
+</head>
+<body class="role-{{ role }}{% if role == 'viewer' %} viewer{% endif %}">
+<header>
+  <div class="brand">Laser<span>Gun</span> <small class="ver">v{{ version }}</small></div>
+  <div class="hint" id="camInfo">Kamera …</div>
+  <nav>{% if role == 'viewer' %}<span class="badge">Zuschauer</span>{% if has_pw %}<a href="/login">Anmelden</a>{% endif %}{% elif role == 'control' %}<span class="badge">Fernbedienung</span><a href="/logout">Abmelden</a>{% endif %}
+    <a href="/" class="on">Training</a><a href="/history">Verlauf</a></nav>
+</header>
+
+<main>
+  <div>
+    <div class="stage" id="stage">
+      <img id="video" alt="Kamera">
+      <canvas id="cv"></canvas>
+    </div>
+    <p class="hint" id="stageHint"></p>
+  </div>
+
+  <aside>
+    <section class="card viewer-only">
+      <h3>Zuschauer-Modus</h3>
+      <p class="hint">Bild, Treffer und laufende Serien werden live angezeigt. Bedienung nur am Trainingsrechner{% if has_pw %} oder nach <a href="/login">Anmeldung</a>{% endif %}. Für Ton einmal in die Seite klicken.</p>
+      <p class="hint" id="viewerIdle">Keine laufende Übung.</p>
+    </section>
+    <!-- PROGRAMM -->
+    <section class="card" id="progCard">
+      <h3>Programm</h3>
+      <select id="prog">
+        <option value="free">Freies Training (Ring/Zone)</option>
+        <option value="sim">Distanzsimulation (Kreisstufen)</option>
+        <option value="game">Fangschuss (Wild)</option>
+      </select>
+    </section>
+
+    <!-- DISTANZSIMULATION: SETUP -->
+    <section class="card hidden" id="simCard">
+      <h3>Distanzsimulation</h3>
+      <div class="row">
+        <label class="hint">Real</label><select id="simReal"></select>
+        <label class="hint">Sim</label><select id="simSim"></select>
+      </div>
+      <div class="row"><label class="hint">Stufe</label><select id="simStage" style="flex:3"></select></div>
+      <p class="hint" id="simRec"></p>
+      <div class="row">
+        <label class="hint">Schuss/Serie</label><input type="number" id="simN" min="5" max="100" value="20">
+      </div>
+      <div class="row">
+        <label class="hint"><input type="checkbox" id="simCalOn" style="flex:0"> Kaliberzuschlag</label>
+        <input type="number" id="simCal" min="4" max="12" step="0.1" value="9"><span class="hint" style="flex:0">mm</span>
+      </div>
+      <div class="row"><label class="hint">Schusshand</label>
+        <select id="simHand"><option value="R">rechts</option><option value="L">links</option></select></div>
+      <div class="row">
+        <a id="simPdf" target="_blank"><button style="width:100%">PDF Stufe</button></a>
+        <a id="simPdfAll" target="_blank"><button style="width:100%">PDF alle Stufen</button></a>
+      </div>
+      <p class="hint" id="simCalHint"></p>
+      <div class="row"><button id="simUndo">Ecke zurück</button><button id="simLastCal">Letzte Kalibrierung</button></div>
+      <div class="kv"><span>Auflösung</span><b id="simMmpx">–</b></div>
+      <div class="kv"><span>Kreis im Bild</span><b id="simCpx">–</b></div>
+      <div class="kv"><span>Trefferradius real</span><b id="simReff">–</b></div>
+      <button class="primary" id="simStart" disabled>Serie starten</button>
+      <p class="err" id="simErr"></p>
+    </section>
+
+    <!-- DISTANZSIMULATION: LAUF -->
+    <section class="card hidden" id="simRunCard">
+      <h3 id="simRunTitle">Serie läuft</h3>
+      <div class="big" id="sHits">0</div>
+      <div class="kv"><span>Schuss</span><b id="sN">0 / 0</b></div>
+      <div class="kv"><span>Trefferquote</span><b id="sRate">–</b></div>
+      <div class="kv"><span>Treffpunktlage</span><b id="sMpi">–</b></div>
+      <div class="kv"><span>Ø Abweichung</span><b id="sDev">–</b></div>
+      <div class="shots" id="sShots"></div>
+      <button id="simDel">Letzten Schuss löschen</button>
+      <button class="primary" id="simAbort">Serie abbrechen</button>
+    </section>
+
+    <!-- DISTANZSIMULATION: ERGEBNIS -->
+    <section class="card hidden" id="simResCard">
+      <h3 id="srTitle">Serienergebnis</h3>
+      <div class="big" id="srRate">–</div>
+      <div class="kv"><span>Treffer</span><b id="srHits">–</b></div>
+      <div class="kv"><span>Treffpunktlage</span><b id="srMpi">–</b></div>
+      <div class="kv"><span>Ø Abweichung</span><b id="srDev">–</b></div>
+      <p class="hint" id="srTend"></p>
+      <p id="srRec" class="rec"></p>
+      <button class="primary" id="simNext">Nächste Serie (Empfehlung)</button>
+      <div class="row"><button id="simSame">Gleiche Stufe</button><button id="simBack">Einstellungen</button></div>
+    </section>
+
+    <!-- FANGSCHUSS: SETUP -->
+    <section class="card hidden" id="gmCard">
+      <h3>Fangschuss</h3>
+      <div class="row"><label class="hint">Wildart</label><select id="gmSp" style="flex:3"></select></div>
+      <div class="seg" id="gmView"></div>
+      <p class="hint" id="gmTip"></p>
+      <div class="row">
+        <label class="hint">Real</label><select id="gmReal"></select>
+        <label class="hint">Sim</label><select id="gmSim"></select>
+      </div>
+      <div class="row"><label class="hint">Schuss/Serie</label><input type="number" id="gmN" min="1" max="50" value="10"></div>
+      <details id="gmStyleBox">
+        <summary class="hint">Darstellung Silhouette</summary>
+        <div class="row"><label class="hint">Druck Umriss</label><input type="color" id="stLine">
+          <input type="range" id="stLineW" min="0.2" max="2.5" step="0.1"><b class="hint" id="stLineWv" style="flex:0 0 3.2em"></b></div>
+        <div class="row"><label class="hint"><input type="checkbox" id="stFillOn" style="flex:0"> Füllung</label><input type="color" id="stFill"></div>
+        <div class="row"><label class="hint">Bildschirm</label><input type="color" id="stOv">
+          <input type="range" id="stOvW" min="1" max="10" step="1"><b class="hint" id="stOvWv" style="flex:0 0 3.2em"></b></div>
+        <p class="hint">Helle Füllung + dunkler Umriss. Keine roten oder sehr dunklen Flächen im Trefferbereich – sie schlucken den Laserpunkt. Nach Änderung PDF neu drucken.</p>
+        <button id="stReset">Standard</button>
+      </details>
+      <div class="row">
+        <a id="gmPdf" target="_blank"><button style="width:100%">PDF Übung</button></a>
+        <a id="gmPdfSp" target="_blank"><button style="width:100%">PDF Wildart</button></a>
+        <a id="gmPdfAll" target="_blank"><button style="width:100%">PDF alle</button></a>
+      </div>
+      <p class="hint" id="gmCalHint"></p>
+      <div class="row"><button id="gmUndo">Ecke zurück</button><button id="gmLastCal">Letzte Kalibrierung</button></div>
+      <div class="kv"><span>Maßstab</span><b id="gmScale">–</b></div>
+      <div class="kv"><span>Auflösung</span><b id="gmMmpx">–</b></div>
+      <div class="kv"><span>Zone A im Bild</span><b id="gmApx">–</b></div>
+      <button class="primary" id="gmStart" disabled>Serie starten</button>
+      <p class="err" id="gmErr"></p>
+    </section>
+
+    <!-- FANGSCHUSS: LAUF -->
+    <section class="card hidden" id="gmRunCard">
+      <h3 id="gmRunTitle">Serie läuft</h3>
+      <div class="big" id="gPts">0</div>
+      <div class="kv"><span>Schuss</span><b id="gN">0 / 0</b></div>
+      <div class="kv zA"><span id="gLA">A</span><b id="gA">0</b></div>
+      <div class="kv zB" id="gRowB"><span id="gLB">B</span><b id="gB">0</b></div>
+      <div class="kv"><span>Wild, kein Fangschuss</span><b id="gC">0</b></div>
+      <div class="kv"><span>Fehlschuss</span><b id="gM">0</b></div>
+      <div class="kv"><span>Treffpunktlage zu A</span><b id="gMpi">–</b></div>
+      <div class="kv"><span>Rauschen / Schwelle</span><b id="gNoise">–</b></div>
+      <p class="hint" id="gLast"></p>
+      <div class="shots" id="gShots"></div>
+      <button id="gmDel">Letzten Schuss löschen</button>
+      <button class="primary" id="gmAbort">Serie abbrechen</button>
+    </section>
+
+    <!-- FANGSCHUSS: ERGEBNIS -->
+    <section class="card hidden" id="gmResCard">
+      <h3 id="grTitle">Serienergebnis</h3>
+      <div class="big" id="grRate">–</div>
+      <div class="kv"><span>Punkte</span><b id="grPts">–</b></div>
+      <div class="kv"><span>A / B / Wild / Fehl</span><b id="grCnt">–</b></div>
+      <div class="kv"><span>Sofort tödlich (A+B)</span><b id="grKill">–</b></div>
+      <div class="kv"><span>Treffpunktlage zu A</span><b id="grMpi">–</b></div>
+      <div class="kv"><span>Ø Abstand zu A-Mitte</span><b id="grDev">–</b></div>
+      <p id="grAdv" class="rec"></p>
+      <button class="primary" id="gmAgain">Nächste Serie (gleiche Übung)</button>
+      <button id="gmBack">Andere Übung / Einstellungen</button>
+    </section>
+
+    <!-- SETUP -->
+    <section class="card" id="setupCard">
+      <h3>Ziele markieren</h3>
+      <div class="row">
+        <select id="kind">
+          <option value="ring">Ringscheibe (Wertung)</option>
+          <option value="zone">Zone (nur Treffer zählen)</option>
+        </select>
+      </div>
+      <div class="row" id="outerRow">
+        <label class="hint">Äußerster Ring =</label>
+        <input type="number" id="outer" min="1" max="10" value="1">
+      </div>
+      <p class="hint" id="drawHint"></p>
+      <div class="row">
+        <button id="btnUndo">Punkt zurück</button>
+        <button id="btnNext">Nächstes Ziel</button>
+      </div>
+      <div class="tlist" id="tlist"></div>
+      <div class="row"><button id="btnLast">Letzte Ziele laden</button><button id="btnClear">Alle löschen</button></div>
+      <input type="text" id="note" placeholder="Notiz (z.B. PDP 5 m, stehend)">
+      <button class="primary" id="btnStart">OK – Übung starten</button>
+      <p class="err" id="setupErr"></p>
+    </section>
+
+    <!-- RUN -->
+    <section class="card hidden" id="runCard">
+      <h3>Session läuft</h3>
+      <div class="big" id="total">0</div>
+      <div class="kv"><span>Schüsse</span><b id="nShots">0</b></div>
+      <div class="kv"><span>Ø Ring</span><b id="avg">–</b></div>
+      <div class="kv"><span>Fehler (kein Ziel)</span><b id="nMiss">0</b></div>
+      <div id="perTarget"></div>
+      <div class="shots" id="shots"></div>
+      <div class="row">
+        <button id="btnDel">Letzten Treffer löschen</button>
+      </div>
+      <button class="primary" id="btnStop">Session beenden</button>
+    </section>
+
+    <!-- ERGEBNIS -->
+    <section class="card hidden" id="resultCard">
+      <h3>Ergebnis</h3>
+      <div class="big" id="rTotal">0</div>
+      <div class="kv"><span>Schüsse</span><b id="rShots">0</b></div>
+      <div class="kv"><span>Ø Ring</span><b id="rAvg">–</b></div>
+      <div class="kv"><span>Dauer</span><b id="rDur">–</b></div>
+      <div class="row"><button id="btnAgain">Gleiche Ziele, neue Session</button></div>
+      <div class="row"><button id="btnNew">Neue Ziele</button><a href="/history"><button style="width:100%">Verlauf</button></a></div>
+    </section>
+
+    <!-- EINSTELLUNGEN -->
+    <section class="card cfgcard">
+      <h3>Empfindlichkeit</h3>
+      <label class="kv"><span>Schwelle (klein = empfindlich)</span><b id="thrVal"></b></label>
+      <input type="range" id="thr" min="5" max="200">
+      <div class="meter" title="grün = Rauschen, rot = Schwelle"><i id="noiseBar"></i><b id="thrMark"></b></div>
+      <div class="kv"><span>Rauschen / letzter Peak</span><b id="noiseVal">–</b></div>
+      <label class="kv"><span>Min. Punktgröße px</span><b id="areaVal"></b></label>
+      <input type="range" id="area" min="1" max="60">
+      <label class="kv"><span>Sperrzeit ms</span><b id="cdVal"></b></label>
+      <input type="range" id="cd" min="50" max="1500" step="50">
+      <div class="row"><label class="hint"><input type="checkbox" id="sound" checked style="flex:0"> Ton bei Treffer</label>
+        <button id="btnSoundTest" style="flex:0 0 auto">Ton testen</button></div>
+      <p class="err hidden" id="soundLock">Ton gesperrt – einmal irgendwo in die Seite klicken.</p>
+      <p class="hint">Ohne laufende Session werden Treffer als Test angezeigt – zum Einstellen.</p>
+      <button id="btnTestClear">Testtreffer löschen</button>
+    </section>
+
+    <section class="card cfgcard">
+      <h3>Kamera</h3>
+      <div class="row">
+        <label class="hint">Index</label>
+        <select id="camIdx" style="flex:4"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+      </div>
+      <label class="row hint"><input type="checkbox" id="autoExp" style="flex:0"> Auto-Belichtung</label>
+      <label class="kv"><span>Belichtung (x0,1 ms)</span><b id="expVal"></b></label>
+      <input type="range" id="exp" min="10" max="2000" step="10">
+      <label class="kv"><span>Gain</span><b id="gainVal"></b></label>
+      <input type="range" id="gain" min="0" max="255">
+      <div class="row" id="uvcRow"><label class="hint">uvc-util Gerät</label><input type="number" id="uvcDev" min="0" max="9"></div>
+      <button id="btnExp">Belichtung anwenden</button>
+      <button id="btnCamRe">Kamera neu verbinden</button>
+      <p class="hint" id="expMsg"></p>
+      <a class="hint localonly" href="/diag" target="_blank">Diagnose / Protokoll anzeigen</a>
+    </section>
+
+    <!-- NETZWERK (nur am Rechner selbst) -->
+    <section class="card localonly" id="netCard">
+      <h3>Netzwerk</h3>
+      <label class="row hint"><input type="checkbox" id="netOn" style="flex:0"> Im Netzwerk freigeben (andere Rechner, Tablet, Handy)</label>
+      <div class="row"><input type="password" id="netPw" placeholder="Passwort für Bedienung" autocomplete="new-password">
+        <button id="netPwSet" style="flex:0 0 auto">Setzen</button></div>
+      <div class="kv"><span>Ohne Passwort</span><b>nur Zuschauen</b></div>
+      <div class="kv"><span>Passwort</span><b id="netPwState">–</b></div>
+      <button id="netPwClear">Passwort entfernen</button>
+      <div class="hint" id="netUrls"></div>
+      <p class="rec hidden" id="netRestartBox">Neustart nötig, damit die Freigabe greift. <button id="netRestart">App neu starten</button></p>
+      <p class="hint">Unverschlüsseltes HTTP – nur im eigenen Netz verwenden.</p>
+    </section>
+  </aside>
+</main>
+<footer class="foot">LaserGun v{{ version }} · © 2026 Christian Holz · Freie Software unter <a href="/license" target="_blank">GPL-3.0-or-later</a> · ohne Gewährleistung</footer>
+
+<script src="/static/draw.js"></script>
+<script>
+const SIM = {{ sim_cfg|tojson }};
+const $ = id => document.getElementById(id);
+const img = $('video'), cv = $('cv'), ctx = cv.getContext('2d'), stage = $('stage');
+
+let mode = 'setup';            // setup | run | result
+let targets = [];              // fertige Ziele (mit ellipse vom Server)
+let cur = [];                  // Punkte des aktuell gezeichneten Ziels
+let state = null, lastHitId = 0, settingsLoaded = false;
+
+// ---------- Kamerabild: Einzelbilder statt MJPEG (Safari/WLAN zuverlässiger) ----------
+(function frameLoop() {
+  const load = () => { img.src = '/frame.jpg?t=' + Date.now(); };
+  img.onload = () => setTimeout(load, 40);
+  img.onerror = () => setTimeout(load, 500);
+  load();
+})();
+
+// ---------- Canvas ----------
+function resize() {
+  const r = stage.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * d) || cv.height !== Math.round(r.height * d)) {
+    cv.width = Math.round(r.width * d); cv.height = Math.round(r.height * d);
+  }
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  return [r.width, r.height];
+}
+
+function render() {
+  const [W, H] = resize();
+  ctx.clearRect(0, 0, W, H);
+  const tl = (mode.startsWith('sim') || mode.startsWith('game')) ? [] : (mode === 'run' && state && state.session) ? state.session.targets : targets;
+  tl.forEach((t, i) => drawTarget(ctx, t, W, H, i));
+  if (mode === 'setup' && cur.length) {
+    ctx.save(); ctx.strokeStyle = '#fff'; ctx.fillStyle = '#fff'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); cur.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H));
+    if (cur.length > 2) ctx.closePath();
+    ctx.stroke(); ctx.setLineDash([]);
+    cur.forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x * W, y * H, 3, 0, 2 * Math.PI); ctx.fill(); });
+    ctx.restore();
+  }
+  if (mode.startsWith('sim')) {
+    renderSim(W, H);
+  } else if (mode.startsWith('game')) {
+    renderGame(W, H);
+  } else if (state) {
+    const hs = mode === 'run' ? state.hits : state.test_hits;
+    hs.forEach((h, i) => drawHit(ctx, h, W, H, i === hs.length - 1));
+  }
+  requestAnimationFrame(render);
+}
+
+cv.addEventListener('click', e => {
+  if (mode === 'gamesetup') {
+    if (gmCorners.length >= 4) return;
+    const r = cv.getBoundingClientRect();
+    gmCorners.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
+    gmPreview();
+    return;
+  }
+  if (mode === 'simsetup') {
+    if (simCorners.length >= 4) return;
+    const r = cv.getBoundingClientRect();
+    simCorners.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
+    simPreview();
+    return;
+  }
+  if (mode !== 'setup') return;
+  const r = cv.getBoundingClientRect();
+  cur.push([(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]);
+  updateSetup();
+});
+
+// ---------- Setup ----------
+function updateSetup() {
+  const ring = $('kind').value === 'ring';
+  $('outerRow').classList.toggle('hidden', !ring);
+  $('drawHint').textContent = ring
+    ? `Punkte rund um den äußersten Wertungsring klicken (≥5 empfohlen). Aktuell: ${cur.length}`
+    : `Umriss der Zone per Klick setzen (≥3 Punkte). Aktuell: ${cur.length}`;
+  $('tlist').innerHTML = targets.map((t, i) =>
+    `<div><span>Z${i + 1} · ${t.kind === 'ring' ? 'Ring ' + t.outer + '–10' : 'Zone'} · ${t.points.length} Pkt</span>
+     <button onclick="delTarget(${i})">✕</button></div>`).join('');
+  $('btnStart').disabled = !(targets.length || cur.length >= 3);
+  stage.classList.toggle('draw', mode === 'setup' || (mode === 'simsetup' && simCorners.length < 4)
+    || (mode === 'gamesetup' && gmCorners.length < 4));
+  $('stageHint').textContent = mode === 'setup' ? 'Klick ins Bild setzt Polygonpunkte.'
+    : mode === 'simsetup' ? (simCorners.length < 4 ? `Eckmarke ${simCorners.length + 1} der Scheibe anklicken.` : '')
+    : mode === 'gamesetup' ? (gmCorners.length < 4 ? `Eckmarke ${gmCorners.length + 1} der Scheibe anklicken.` : '') : '';
+}
+window.delTarget = i => { targets.splice(i, 1); updateSetup(); };
+
+async function finishCurrent() {
+  if (cur.length < 3) return cur.length === 0;
+  const t = await post('/api/fit', { kind: $('kind').value, points: cur, outer: +$('outer').value });
+  targets.push(t); cur = [];
+  updateSetup();
+  return true;
+}
+
+$('kind').onchange = updateSetup;
+$('btnUndo').onclick = () => { cur.pop(); updateSetup(); };
+$('btnNext').onclick = async () => {
+  if (cur.length < 3) { $('setupErr').textContent = 'Mindestens 3 Punkte.'; return; }
+  $('setupErr').textContent = ''; await finishCurrent();
+};
+$('btnClear').onclick = () => { targets = []; cur = []; updateSetup(); };
+$('btnLast').onclick = async () => {
+  targets = await (await fetch('/api/targets/last')).json(); cur = [];
+  $('setupErr').textContent = targets.length ? '' : 'Keine gespeicherten Ziele.';
+  updateSetup();
+};
+$('btnStart').onclick = async () => {
+  if (cur.length && cur.length < 3) { $('setupErr').textContent = 'Aktuelles Ziel hat < 3 Punkte.'; return; }
+  await finishCurrent();
+  const r = await post('/api/session/start', { targets, note: $('note').value });
+  if (r.error) { $('setupErr').textContent = r.error; return; }
+  $('setupErr').textContent = ''; lastHitId = 0;
+  setMode('run');
+};
+
+// ---------- Run ----------
+$('btnDel').onclick = () => post('/api/hit/delete_last');
+$('btnStop').onclick = async () => {
+  const r = await post('/api/session/stop');
+  if (r.error) return;
+  const s = r.summary;
+  $('rTotal').textContent = s.total;
+  $('rShots').textContent = s.shots;
+  $('rAvg').textContent = s.avg ?? '–';
+  const dur = Math.round((s.ended - s.started));
+  $('rDur').textContent = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')} min`;
+  targets = r.targets;
+  setMode('result');
+};
+$('btnAgain').onclick = async () => {
+  const r = await post('/api/session/start', { targets, note: $('note').value });
+  if (!r.error) setMode('run');
+};
+$('btnNew').onclick = () => { targets = []; cur = []; setMode('setup'); };
+
+function setMode(m) {
+  mode = m;
+  $('progCard').classList.toggle('hidden', m !== 'setup' && m !== 'simsetup' && m !== 'gamesetup');
+  $('prog').value = m.startsWith('sim') ? 'sim' : m.startsWith('game') ? 'game' : 'free';
+  $('gmCard').classList.toggle('hidden', m !== 'gamesetup');
+  $('gmRunCard').classList.toggle('hidden', m !== 'gamerun');
+  $('gmResCard').classList.toggle('hidden', m !== 'gameresult');
+  $('setupCard').classList.toggle('hidden', m !== 'setup');
+  $('runCard').classList.toggle('hidden', m !== 'run');
+  $('resultCard').classList.toggle('hidden', m !== 'result');
+  $('simCard').classList.toggle('hidden', m !== 'simsetup');
+  $('simRunCard').classList.toggle('hidden', m !== 'simrun');
+  $('simResCard').classList.toggle('hidden', m !== 'simresult');
+  updateSetup();
+}
+
+function updateRun() {
+  const hs = state.hits, tl = state.session.targets;
+  const scored = hs.filter(h => h.score !== null);
+  const total = scored.reduce((a, h) => a + h.score, 0);
+  const miss = hs.filter(h => h.target === null).length;
+  const hasRing = tl.some(t => t.kind === 'ring');
+  $('total').textContent = total;
+  $('nShots').textContent = hs.length;
+  $('nMiss').textContent = miss;
+  const denom = scored.length + (hasRing ? miss : 0);
+  $('avg').textContent = hasRing && denom ? (total / denom).toFixed(2) : '–';
+  $('perTarget').innerHTML = tl.map((t, i) => {
+    const th = hs.filter(h => h.target === i);
+    const sum = th.reduce((a, h) => a + (h.score || 0), 0);
+    return `<div class="kv"><span>Z${i + 1}</span><b>${th.length} Sch.${t.kind === 'ring' ? ' · ' + sum + ' Ringe' : ''}</b></div>`;
+  }).join('');
+  $('shots').innerHTML = hs.map((h, i) =>
+    `<span class="${i === hs.length - 1 ? 'last' : ''}">${h.score !== null ? h.score : (h.target !== null ? 'Z' + (h.target + 1) : '✕')}</span>`).join('');
+}
+
+// ---------- Ton ----------
+// Browser (v. a. Safari) erlauben Audio erst nach einer Nutzeraktion -> beim ersten Klick/Taste entsperren.
+let actx;
+function audioCtx() {
+  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  return actx;
+}
+function soundLockHint() { $('soundLock').classList.toggle('hidden', !$('sound').checked || (actx && actx.state === 'running')); }
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, () => {
+  audioCtx();
+  if (actx.state !== 'running') actx.resume().then(soundLockHint, () => {}); else soundLockHint();
+}, { capture: true }));
+setInterval(soundLockHint, 1000);
+function beep(score) {
+  if (!$('sound').checked) return;
+  audioCtx();
+  const tones = score === null ? [660] : score >= 9 ? [880, 1320] : score >= 5 ? [660] : [330];
+  tones.forEach((f, i) => {
+    const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + i * 0.09;
+    o.type = 'triangle'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.2, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + 0.13);
+  });
+}
+
+// ---------- Einstellungen ----------
+function bindRange(id, valId, key, fmt = v => v) {
+  const el = $(id);
+  el.oninput = () => { $(valId).textContent = fmt(el.value); };
+  el.onchange = () => post('/api/settings', { [key]: +el.value });
+}
+bindRange('thr', 'thrVal', 'threshold');
+bindRange('area', 'areaVal', 'min_area');
+bindRange('cd', 'cdVal', 'cooldown_ms');
+$('exp').oninput = () => $('expVal').textContent = $('exp').value + ` (${($('exp').value / 10).toFixed(0)} ms)`;
+$('gain').oninput = () => $('gainVal').textContent = $('gain').value;
+let camDevs = [];
+async function loadCams(sel) {
+  try { camDevs = await (await fetch('/api/cameras')).json(); } catch (e) { camDevs = []; }
+  if (camDevs.length) {
+    $('camIdx').innerHTML = camDevs.map(d => `<option value="${d.index}">${d.index} · ${d.name}</option>`).join('');
+    const s = state && state.settings;
+    const m = s && (camDevs.find(d => s.camera_uid && d.uid === s.camera_uid) || camDevs.find(d => s.camera_name && d.name === s.camera_name));
+    $('camIdx').value = m ? m.index : (sel ?? (s ? s.camera_index : 0));
+  }
+}
+function camBody() {
+  const d = camDevs.find(x => x.index === +$('camIdx').value);
+  return d ? { index: d.index, name: d.name, uid: d.uid } : { index: +$('camIdx').value, name: '', uid: '' };
+}
+$('camIdx').onchange = () => post('/api/camera', camBody());
+$('btnCamRe').onclick = async () => { await loadCams(+$('camIdx').value); post('/api/camera', camBody()); };
+let expoTs = 0;
+$('btnExp').onclick = async () => {
+  const r = await post('/api/exposure', { auto: $('autoExp').checked, exposure: +$('exp').value, gain: +$('gain').value, uvc_device: +$('uvcDev').value });
+  $('expMsg').textContent = (r.ok ? '✓ ' : '✕ ') + r.msg;
+  $('expMsg').className = r.ok ? 'hint' : 'err';
+};
+$('btnTestClear').onclick = () => post('/api/test/clear');
+$('btnSoundTest').onclick = () => { beep(10); setTimeout(() => beep(6), 350); setTimeout(() => beep(0), 700); };
+
+function loadSettings(s, ctl) {
+  $('thr').value = s.threshold; $('thrVal').textContent = s.threshold;
+  $('area').value = s.min_area; $('areaVal').textContent = s.min_area;
+  $('cd').value = s.cooldown_ms; $('cdVal').textContent = s.cooldown_ms;
+  $('camIdx').value = s.camera_index;
+  loadCams();
+  $('autoExp').checked = s.auto_exposure;
+  $('exp').value = s.exposure; $('exp').oninput();
+  $('gain').value = s.gain; $('gainVal').textContent = s.gain;
+  $('uvcDev').value = s.uvc_device;
+  $('uvcRow').classList.toggle('hidden', ctl.platform !== 'mac');
+  if (!ctl.ok) { $('expMsg').textContent = ctl.hint; $('expMsg').className = 'err'; }
+  else $('expMsg').textContent = 'Steuerung: ' + ctl.name;
+}
+
+// ---------- Zuschauer / Netzwerk ----------
+const VIEWER = document.body.classList.contains('viewer');
+function followState() {
+  if (!VIEWER) return;
+  const want = state.session ? 'run' : state.sim ? 'simrun' : state.game ? 'gamerun'
+    : state.game_result ? 'gameresult' : state.sim_result ? 'simresult' : 'setup';
+  if (mode !== want) {
+    if (want === 'gameresult') showGameResult(state.game_result);
+    if (want === 'simresult') showSimResult(state.sim_result);
+    lastHitId = 0; setMode(want);
+  }
+  $('viewerIdle').classList.toggle('hidden', want !== 'setup');
+}
+let netLoaded = false;
+function updateNet(n) {
+  if (!n) return;
+  if (!netLoaded) { $('netOn').checked = n.enabled; netLoaded = true; }
+  $('netPwState').textContent = n.has_pw ? 'gesetzt – Bedienung mit Anmeldung' : 'keins';
+  $('netPwClear').classList.toggle('hidden', !n.has_pw);
+  $('netRestartBox').classList.toggle('hidden', !n.restart);
+  $('netUrls').innerHTML = n.enabled && !n.restart && n.urls.length
+    ? 'Erreichbar unter:<br>' + n.urls.map(u => `<b>${u}</b>`).join('<br>')
+    : n.enabled ? '' : 'Nur an diesem Rechner erreichbar.';
+}
+$('netOn').onchange = async () => updateNet((await post('/api/net', { enabled: $('netOn').checked })).net);
+$('netPwSet').onclick = async () => {
+  const r = await post('/api/net', { password: $('netPw').value });
+  if (r.error) { alertBox(r.error); return; }
+  $('netPw').value = ''; updateNet(r.net);
+};
+$('netPwClear').onclick = async () => updateNet((await post('/api/net', { clear_pw: true })).net);
+$('netRestart').onclick = async () => {
+  $('netRestartBox').textContent = 'Starte neu … Seite verbindet sich gleich wieder.';
+  netLoaded = false; await post('/api/restart');
+};
+function alertBox(t) { $('netUrls').innerHTML = `<span class="err">${t}</span>`; }
+
+// ---------- Polling ----------
+async function poll() {
+  try {
+    state = await (await fetch('/api/state')).json();
+    if (!settingsLoaded) {
+      loadSettings(state.settings, state.camctl); settingsLoaded = true;
+      simInit(state.settings);
+      gmInit(state.settings);
+      if (state.session) setMode('run');
+      else if (state.sim) { lastHitId = 0; setMode('simrun'); }
+      else if (state.game) { lastHitId = 0; setMode('gamerun'); }
+    }
+    followState();
+    updateNet(state.net);
+    if (state.expo && state.expo.ts > expoTs) {
+      expoTs = state.expo.ts;
+      $('expMsg').textContent = (state.expo.ok === false ? '✕ ' : '✓ ') + state.expo.msg;
+      $('expMsg').className = state.expo.ok === false ? 'err' : 'hint';
+    }
+    const c = state.camera;
+    $('camInfo').innerHTML = c.ok ? `Kamera ${c.index}${c.device ? ' (' + c.device + ')' : ''} · ${c.w}×${c.h} · ${c.fps} fps${c.reconnects ? ` · ${c.reconnects}× neu verbunden` : ''}`
+      : `<span class="err">${c.error || 'Kamera startet …'}</span>`;
+    const thr = +$('thr').value;
+    $('noiseBar').style.width = Math.min(100, c.noise / 2) + '%';
+    $('thrMark').style.left = Math.min(100, thr / 2) + '%';
+    $('noiseVal').textContent = `${c.noise} / ${c.last_peak ?? '–'}`;
+    if (mode === 'run' && !state.session) setMode('setup');
+    if (mode === 'run' && state.session) updateRun();
+    if (mode === 'simrun') {
+      if (state.sim) updateSimRun();
+      else if (state.sim_result) { showSimResult(state.sim_result); setMode('simresult'); }
+      else setMode('simsetup');
+    }
+    if (mode === 'gamerun') {
+      if (state.game) updateGameRun();
+      else if (state.game_result) { showGameResult(state.game_result); setMode('gameresult'); }
+      else setMode('gamesetup');
+    }
+    let hs, last;
+    if (mode === 'gamerun' || mode === 'gameresult') {
+      hs = state.game ? state.game.shots : (state.game_result ? state.game_result.shots : []);
+      last = hs[hs.length - 1];
+      if (last && last.id > lastHitId) { beep(last.zone === 'A' ? 10 : last.zone === 'B' ? 6 : 0); lastHitId = last.id; }
+    } else if (mode === 'simrun' || mode === 'simresult') {
+      hs = state.sim ? state.sim.shots : (state.sim_result ? state.sim_result.shots : []);
+      last = hs[hs.length - 1];
+      if (last && last.id > lastHitId) { beep(last.hit ? 10 : 0); lastHitId = last.id; }
+    } else {
+      hs = mode === 'run' ? state.hits : state.test_hits;
+      last = hs[hs.length - 1];
+      if (last && last.id > lastHitId) { beep(mode === 'run' ? last.score : null); lastHitId = last.id; }
+    }
+    if (!last && mode !== 'simresult' && mode !== 'gameresult') lastHitId = 0;
+  } catch (e) { $('camInfo').innerHTML = '<span class="err">Server nicht erreichbar</span>'; }
+  setTimeout(poll, 150);
+}
+
+// ---------- Distanzsimulation ----------
+let simCorners = [], simGeom = null, simCheck = null, simRecStage = null;
+const fmt1 = v => (Math.round(v * 10) / 10).toLocaleString('de-DE');
+const pct = v => v === null || v === undefined ? '–' : Math.round(v * 100) + ' %';
+
+function simBody(stage) {
+  return { corners: simCorners, real: +$('simReal').value, sim: +$('simSim').value,
+    stage: stage ?? +$('simStage').value, n: +$('simN').value, caliber: +$('simCal').value,
+    cal_on: $('simCalOn').checked, hand: $('simHand').value };
+}
+
+function simInit(s) {
+  $('simReal').innerHTML = SIM.real.map(v => `<option value="${v}">${v} m</option>`).join('');
+  $('simSim').innerHTML = SIM.sim.map(v => `<option value="${v}">${v} m</option>`).join('');
+  $('simReal').value = Math.round(s.sim_real); $('simSim').value = Math.round(s.sim_sim);
+  $('simN').value = s.sim_n; $('simCal').value = s.sim_caliber; $('simCalOn').checked = s.sim_cal_on;
+  $('simHand').value = s.sim_hand;
+  simStageOptions();
+}
+
+function simStageOptions() {
+  const real = +$('simReal').value, sim = +$('simSim').value, cur = $('simStage').value;
+  $('simStage').innerHTML = SIM.stages.map((d, i) =>
+    `<option value="${i}">${i + 1} · Ø ${d / 10} cm → ${fmt1(d * real / sim)} mm${i === simRecStage ? '  ★' : ''}</option>`).join('');
+  if (cur !== '') $('simStage').value = cur;
+  simPdfLinks();
+}
+
+function simPdfLinks() {
+  const q = `real=${$('simReal').value}&sim=${$('simSim').value}`;
+  $('simPdf').href = `/sim/pdf?${q}&stage=${$('simStage').value}`;
+  $('simPdfAll').href = `/sim/pdf?${q}&stage=all`;
+}
+
+async function simLoadRec() {
+  const r = await (await fetch('/api/sim/recommend?sim=' + $('simSim').value)).json();
+  simRecStage = r.stage;
+  $('simRec').textContent = '★ ' + r.text;
+  simStageOptions();
+  $('simStage').value = r.stage;
+  simPdfLinks();
+  simPreview();
+}
+
+async function simPreview() {
+  updateSetup();
+  $('simCalHint').textContent = simCorners.length < 4
+    ? `Scheibe drucken (100 %), aufhängen, dann Eckmarken 1–4 im Bild anklicken (${simCorners.length}/4).`
+    : 'Kalibriert. Stufe/Distanz ändern aktualisiert die Vorschau.';
+  $('simErr').textContent = '';
+  if (simCorners.length < 4) {
+    simGeom = simCheck = null; $('simStart').disabled = true;
+    ['simMmpx', 'simCpx', 'simReff'].forEach(id => $(id).textContent = '–');
+    return;
+  }
+  const r = await post('/api/sim/preview', simBody());
+  if (!r.ok) { $('simErr').textContent = r.error; simGeom = null; $('simStart').disabled = true; return; }
+  simGeom = r.geom; simCheck = r.check;
+  const c = r.check;
+  $('simMmpx').textContent = `${c.mm_per_px} mm/px`;
+  $('simCpx').innerHTML = c.allowed ? `${c.circle_px} px` : `<span class="err">${c.circle_px} px (min. ${SIM.min_px})</span>`;
+  $('simReff').textContent = `${fmt1(c.r_eff)} mm (Kreis ${fmt1(c.d_real / 2)} mm)`;
+  if (!c.allowed) $('simErr').textContent = c.min_stage_ok === null
+    ? 'Keine Stufe auswertbar – Kamera näher an die Scheibe oder kleinerer Bildausschnitt.'
+    : `Mit dieser Kamera max. Stufe ${c.min_stage_ok + 1}.`;
+  $('simStart').disabled = !c.allowed;
+}
+
+async function simStart(stage) {
+  const r = await post('/api/sim/start', simBody(stage));
+  if (r.error) { $('simErr').textContent = r.error; setMode('simsetup'); return; }
+  lastHitId = 0; setMode('simrun');
+}
+
+function mpiText(st, c) {
+  if (st.mpi_x === null) return '–';
+  const t = st.tendency;
+  return `${t.dir} ${fmt1(t.mm)} mm (≈ ${t.sim_mm} mm @ ${c.sim} m)`;
+}
+
+function updateSimRun() {
+  const s = state.sim, st = s.stats, c = s.cfg;
+  $('simRunTitle').textContent = `Stufe ${c.stage + 1} · Ø ${c.d_sim / 10} cm @ ${c.sim} m (real ${fmt1(c.d_real)} mm @ ${c.real} m)`;
+  $('sHits').textContent = `${st.hits} / ${st.n}`;
+  $('sN').textContent = `${st.n} / ${c.n}`;
+  $('sRate').textContent = pct(st.rate);
+  $('sMpi').textContent = mpiText(st, c);
+  $('sDev').textContent = st.mean_dev === null ? '–' : `${fmt1(st.mean_dev)} mm`;
+  $('sShots').innerHTML = s.shots.map((x, i) =>
+    `<span class="${x.hit ? 'ok' : 'miss'}${i === s.shots.length - 1 ? ' last' : ''}">${x.hit ? '●' : '✕'}</span>`).join('');
+}
+
+function showSimResult(r) {
+  const st = r.stats, c = r.cfg, t = st.tendency;
+  $('srTitle').textContent = `${r.complete ? 'Serienergebnis' : 'Serie abgebrochen'} · Stufe ${c.stage + 1} · ${c.real}→${c.sim} m`;
+  $('srRate').textContent = pct(st.rate);
+  $('srHits').textContent = `${st.hits} / ${st.n}`;
+  $('srMpi').textContent = mpiText(st, c);
+  $('srDev').textContent = st.mean_dev === null ? '–' : `${fmt1(st.mean_dev)} mm (Kreisradius ${fmt1(c.d_real / 2)} mm)`;
+  $('srTend').innerHTML = t && t.systematic
+    ? `<b>Systematische Ablage ${t.dir}.</b> Deutet auf Abzugs-/Griffehler hin, nicht auf fehlende Präzision. Typisch: ${t.hint}`
+    : (t ? 'Keine systematische Ablage – Streuung um die Mitte.' : '');
+  $('srRec').textContent = '★ ' + r.rec.text;
+  simRecStage = r.rec.stage;
+  $('simNext').textContent = r.rec.stage === c.stage ? 'Nächste Serie (Stufe halten)'
+    : `Nächste Serie: Stufe ${r.rec.stage + 1}`;
+}
+
+function renderSim(W, H) {
+  let g = null, shots = [], st = null;
+  if (mode === 'simsetup') g = simGeom;
+  else if (state && state.sim) { g = state.sim.geom; shots = state.sim.shots; st = state.sim.stats; }
+  else if (state && state.sim_result) { g = state.sim_result.geom; shots = state.sim_result.shots; st = state.sim_result.stats; }
+  ctx.save();
+  // Eckmarken
+  const corners = mode === 'simsetup' ? simCorners : (g ? g.corners : []);
+  ctx.font = '600 13px ui-monospace, Menlo, monospace';
+  corners.forEach(([x, y], i) => {
+    ctx.strokeStyle = COL.target; ctx.fillStyle = COL.target; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x * W, y * H, 7, 0, 2 * Math.PI); ctx.stroke();
+    ctx.fillText(i + 1, x * W + 9, y * H - 9);
+  });
+  if (corners.length > 1) {
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(63,182,255,.5)'; ctx.beginPath();
+    corners.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H));
+    if (corners.length === 4) ctx.closePath();
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (g) {
+    const poly = (pts, style, dash) => {
+      ctx.strokeStyle = style; ctx.lineWidth = 1.5; ctx.setLineDash(dash || []);
+      ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H));
+      ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+    };
+    poly(g.circle, COL.target);
+    poly(g.circle_eff, 'rgba(255,255,255,.45)', [3, 3]);
+    // mittlere Treffpunktlage
+    if (st && st.mpi_norm && shots.length) {
+      const cx = st.mpi_norm[0] * W, cy = st.mpi_norm[1] * H;
+      ctx.strokeStyle = COL.old; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx - 8, cy); ctx.lineTo(cx + 8, cy); ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy + 8); ctx.stroke();
+    }
+  }
+  shots.forEach((s, i) => {
+    const latest = i === shots.length - 1, x = s.x * W, y = s.y * H;
+    ctx.fillStyle = s.hit ? '#28d17c' : COL.last; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y, latest ? 6 : 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    if (latest) { ctx.strokeStyle = ctx.fillStyle; ctx.beginPath(); ctx.arc(x, y, 12, 0, 2 * Math.PI); ctx.stroke(); }
+  });
+  ctx.restore();
+}
+
+$('prog').onchange = async () => {
+  if ($('prog').value === 'game') {
+    const c = state && (state.settings.game_corners || state.settings.sim_corners);
+    if (!gmCorners.length && c && c.length === 4) gmCorners = c.map(p => p.slice());
+    setMode('gamesetup'); await gmOptions();
+  }
+  else if ($('prog').value === 'sim') {
+    const c = state && state.settings.sim_corners;
+    if (!simCorners.length && c && c.length === 4) simCorners = c.map(p => p.slice());
+    setMode('simsetup'); await simLoadRec();
+  }
+  else setMode('setup');
+};
+$('simReal').onchange = () => { simStageOptions(); simPreview(); };
+$('simSim').onchange = () => simLoadRec();
+$('simStage').onchange = () => { simPdfLinks(); simPreview(); };
+['simCalOn', 'simCal', 'simHand', 'simN'].forEach(id => $(id).onchange = simPreview);
+$('simUndo').onclick = () => { simCorners.pop(); simPreview(); };
+$('simLastCal').onclick = () => {
+  const c = state && state.settings.sim_corners;
+  if (c && c.length === 4) { simCorners = c.map(p => p.slice()); simPreview(); }
+  else $('simErr').textContent = 'Keine gespeicherte Kalibrierung.';
+};
+$('simStart').onclick = () => simStart();
+$('simDel').onclick = () => post('/api/hit/delete_last');
+$('simAbort').onclick = async () => { await post('/api/sim/stop'); };
+$('simNext').onclick = () => { $('simStage').value = simRecStage; simStart(simRecStage); };
+$('simSame').onclick = () => simStart(state.sim_result ? state.sim_result.cfg.stage : undefined);
+$('simBack').onclick = async () => {
+  await post('/api/sim/result/clear'); setMode('simsetup'); await simLoadRec();
+};
+
+// ---------- Fangschuss ----------
+const GM = {{ game_cfg|tojson }};
+const ZC = { A: '#28d17c', B: '#ffd23f', C: '#00e5ff' };
+let gmStyle = Object.assign({}, GM.style);
+let gmCorners = [], gmGeom = null, gmView = 'front';
+const gmEx = () => `${$('gmSp').value}_${gmView}`;
+
+function gmInit(s) {
+  $('gmSp').innerHTML = GM.species.map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+  $('gmReal').innerHTML = GM.real.map(v => `<option value="${v}">${v} m</option>`).join('');
+  const [sp, vw] = (s.game_ex || 'sau_front').split('_');
+  $('gmSp').value = sp; gmView = vw;
+  $('gmReal').value = Math.round(s.game_real); $('gmN').value = s.game_n;
+  $('gmView').innerHTML = GM.views.map(([k, v]) => `<button data-v="${k}">${v}</button>`).join('');
+  document.querySelectorAll('#gmView button').forEach(b => b.onclick = () => { gmView = b.dataset.v; gmOptions(); });
+  gmSimWanted = s.game_sim;
+  styleLoad(state && state.game_style ? state.game_style : GM.style);
+}
+
+function styleLoad(st) {
+  gmStyle = Object.assign({}, GM.style, st);
+  $('stLine').value = gmStyle.line; $('stLineW').value = gmStyle.line_w; $('stLineWv').textContent = gmStyle.line_w + ' mm';
+  $('stFill').value = gmStyle.fill; $('stFillOn').checked = gmStyle.fill_on;
+  $('stOv').value = gmStyle.ov; $('stOvW').value = gmStyle.ov_w; $('stOvWv').textContent = gmStyle.ov_w + ' px';
+}
+async function styleSave() {
+  const r = await post('/api/game/style', { line: $('stLine').value, line_w: +$('stLineW').value, fill: $('stFill').value,
+    fill_on: $('stFillOn').checked, ov: $('stOv').value, ov_w: +$('stOvW').value });
+  if (r.ok) styleLoad(r.style);
+  gmPdfLinks();
+}
+let gmSimWanted = null;
+
+async function gmOptions() {
+  document.querySelectorAll('#gmView button').forEach(b => b.classList.toggle('on', b.dataset.v === gmView));
+  const ex = GM.exercises[gmEx()];
+  $('gmTip').innerHTML = ex.tip.join(' ') + '<br>' + ex.zones.filter(z => z[0] !== 'C')
+    .map(z => `<b style="color:${ZC[z[0]]}">${z[0]}</b> ${z[1]} (${GM.points[z[0]]} P.)`).join(' · ');
+  const want = gmSimWanted ?? (+$('gmSim').value || 10);
+  const opts = await (await fetch(`/api/game/options?ex=${gmEx()}&real=${$('gmReal').value}`)).json();
+  $('gmSim').innerHTML = opts.map(o => `<option value="${o.sim}">${o.eff === null ? o.sim + ' m ✕'
+    : o.eff !== o.sim ? `${o.sim} → ${o.eff} m` : o.sim + ' m'}</option>`).join('');
+  const sims = opts.map(o => o.sim);
+  $('gmSim').value = sims.includes(want) ? want : (sims.find(v => v >= want) ?? sims[sims.length - 1]);
+  gmSimWanted = null;
+  gmEff = Object.fromEntries(opts.map(o => [o.sim, o.eff]));
+  gmPdfLinks(); gmPreview();
+}
+
+let gmEff = {};
+function gmPdfLinks() {
+  const q = `real=${$('gmReal').value}&sim=${$('gmSim').value}&v=${Date.now()}`;
+  $('gmPdf').href = `/game/pdf?${q}&ex=${gmEx()}`;
+  $('gmPdfSp').href = `/game/pdf?${q}&ex=${$('gmSp').value}`;
+  $('gmPdfAll').href = `/game/pdf?${q}&ex=all`;
+}
+
+function gmBody() {
+  return { corners: gmCorners, ex: gmEx(), real: +$('gmReal').value, sim: +$('gmSim').value, n: +$('gmN').value };
+}
+
+async function gmPreview() {
+  updateSetup();
+  $('gmCalHint').textContent = gmCorners.length < 4
+    ? `PDF drucken (100 %), aufhängen, dann Eckmarken 1–4 im Bild anklicken (${gmCorners.length}/4).`
+    : 'Kalibriert. Übung/Distanz wechseln aktualisiert die Vorschau (gleiches Blattformat).';
+  $('gmErr').textContent = '';
+  const eff = gmEff[$('gmSim').value] ?? +$('gmSim').value;
+  $('gmScale').textContent = eff === null ? 'passt nicht' : `1:${fmt1(eff / +$('gmReal').value)} · ${$('gmReal').value} m ≙ ${eff} m`;
+  if (gmCorners.length < 4) { gmGeom = null; $('gmStart').disabled = true; $('gmMmpx').textContent = $('gmApx').textContent = '–'; return; }
+  const r = await post('/api/game/preview', gmBody());
+  if (!r.ok) { $('gmErr').textContent = r.error; gmGeom = null; $('gmStart').disabled = true; return; }
+  gmGeom = r.geom; const c = r.check;
+  $('gmMmpx').textContent = `${c.mm_per_px} mm/px`;
+  $('gmApx').innerHTML = c.allowed ? `${c.a_px} px (${fmt1(c.a_mm)} mm)` : `<span class="err">${c.a_px} px (min. ${GM.min_px})</span>`;
+  if (!c.fits) $('gmErr').textContent = 'Zonen passen nicht aufs Blatt – größere Sim-Distanz.';
+  else if (!c.allowed) $('gmErr').textContent = 'Zone A zu klein im Kamerabild – Kamera näher oder kleinere Sim-Distanz.';
+  $('gmStart').disabled = !c.allowed;
+}
+
+async function gmStart() {
+  const r = await post('/api/game/start', gmBody());
+  if (r.error) { $('gmErr').textContent = r.error; setMode('gamesetup'); return; }
+  lastHitId = 0; setMode('gamerun');
+}
+
+const zname = (ex, id) => (GM.exercises[ex].zones.find(z => z[0] === id) || [id, id])[1];
+const cm1 = v => `${fmt1(Math.abs(v))} cm`;
+function gmMpi(st) {
+  if (st.mpi_x === null) return '–';
+  return `${st.dir} · ${st.mpi_x >= 0 ? 'rechts' : 'links'} ${cm1(st.mpi_x)}, ${st.mpi_y >= 0 ? 'hoch' : 'tief'} ${cm1(st.mpi_y)}`;
+}
+const shotTxt = x => x.zone ? x.zone : '✕';
+
+function updateGameRun() {
+  const g = state.game, st = g.stats, c = g.cfg, n = st.count;
+  $('gmRunTitle').textContent = `${c.title} · ${c.real}→${c.sim} m`;
+  $('gPts').textContent = `${st.points} / ${st.max}`;
+  $('gN').textContent = `${st.n} / ${c.n}`;
+  $('gLA').textContent = 'A ' + zname(c.ex, 'A'); $('gA').textContent = n.A;
+  const hasB = GM.exercises[c.ex].zones.some(z => z[0] === 'B');
+  $('gRowB').classList.toggle('hidden', !hasB);
+  if (hasB) { $('gLB').textContent = 'B ' + zname(c.ex, 'B'); $('gB').textContent = n.B; }
+  $('gC').textContent = n.C; $('gM').textContent = n.miss;
+  $('gMpi').textContent = gmMpi(st);
+  const cam = state.camera;
+  $('gNoise').textContent = `${cam.noise} / ${$('thr').value}`;
+  const l = g.shots[g.shots.length - 1];
+  $('gLast').textContent = l ? `Letzter: ${l.zone ? l.zone + ' – ' : ''}${l.label} · Peak ${l.peak ?? '–'}` : '';
+  $('gShots').innerHTML = g.shots.map((x, i) =>
+    `<span class="z${x.zone || 'X'}${i === g.shots.length - 1 ? ' last' : ''}">${shotTxt(x)}</span>`).join('');
+}
+
+function showGameResult(r) {
+  const st = r.stats, c = r.cfg, n = st.count;
+  $('grTitle').textContent = `${r.complete ? 'Ergebnis' : 'Abgebrochen'} · ${c.title} · ${c.real}→${c.sim} m`;
+  $('grRate').textContent = 'A ' + pct(st.rate_a);
+  $('grPts').textContent = `${st.points} / ${st.max}`;
+  $('grCnt').textContent = `${n.A} / ${n.B} / ${n.C} / ${n.miss}`;
+  $('grKill').textContent = pct(st.rate_kill);
+  $('grMpi').textContent = gmMpi(st);
+  $('grDev').textContent = st.mean_dev === null ? '–' : `${fmt1(st.mean_dev)} cm (am Stück)`;
+  $('grAdv').textContent = '★ ' + r.advice;
+}
+
+function renderGame(W, H) {
+  let g = null, shots = [], st = null;
+  if (mode === 'gamesetup') g = gmGeom;
+  else if (state && state.game) { g = state.game.geom; shots = state.game.shots; st = state.game.stats; }
+  else if (state && state.game_result) { g = state.game_result.geom; shots = state.game_result.shots; st = state.game_result.stats; }
+  ctx.save();
+  const corners = mode === 'gamesetup' ? gmCorners : (g ? g.corners : []);
+  ctx.font = '600 13px ui-monospace, Menlo, monospace';
+  corners.forEach(([x, y], i) => {
+    ctx.strokeStyle = COL.target; ctx.fillStyle = COL.target; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x * W, y * H, 7, 0, 2 * Math.PI); ctx.stroke();
+    ctx.fillText(i + 1, x * W + 9, y * H - 9);
+  });
+  if (g) {
+    const path = pts => { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H)); ctx.closePath(); };
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(63,182,255,.5)'; ctx.lineWidth = 1; path(g.frame); ctx.stroke(); ctx.setLineDash([]);
+    ctx.save(); path(g.frame); ctx.clip();
+    const w = gmStyle.ov_w;
+    g.zones.filter(z => z.id === 'C').forEach(z => {           // Silhouette: dunkler Rand + Farbe = auf jedem Bild sichtbar
+      path(z.pts); ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = w + 2; ctx.stroke();
+      ctx.strokeStyle = gmStyle.ov; ctx.lineWidth = w; ctx.stroke();
+    });
+    g.zones.filter(z => z.id !== 'C').forEach(z => {
+      path(z.pts); ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = Math.max(2, w - 1) + 2; ctx.stroke();
+      ctx.strokeStyle = ZC[z.id]; ctx.lineWidth = Math.max(2, w - 1); ctx.stroke();
+    });
+    ctx.restore();
+    if (st && st.mpi_norm && shots.length) {
+      const cx = st.mpi_norm[0] * W, cy = st.mpi_norm[1] * H;
+      ctx.strokeStyle = '#3fb6ff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx - 8, cy); ctx.lineTo(cx + 8, cy); ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy + 8); ctx.stroke();
+    }
+  }
+  if (mode === 'gamesetup' && state) state.test_hits.forEach((h, i) => drawHit(ctx, h, W, H, i === state.test_hits.length - 1));
+  shots.forEach((s, i) => {
+    const latest = i === shots.length - 1, x = s.x * W, y = s.y * H;
+    ctx.fillStyle = s.zone === 'A' ? '#28d17c' : s.zone === 'B' ? '#ffd23f' : s.zone === 'C' ? '#ff8a3d' : COL.last;
+    ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y, latest ? 6 : 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    if (latest) { ctx.strokeStyle = ctx.fillStyle; ctx.beginPath(); ctx.arc(x, y, 12, 0, 2 * Math.PI); ctx.stroke(); }
+  });
+  ctx.restore();
+}
+
+$('gmSp').onchange = gmOptions;
+['stLine', 'stFill', 'stFillOn', 'stOv'].forEach(id => $(id).onchange = styleSave);
+$('stLineW').oninput = () => $('stLineWv').textContent = $('stLineW').value + ' mm';
+$('stOvW').oninput = () => { $('stOvWv').textContent = $('stOvW').value + ' px'; gmStyle.ov_w = +$('stOvW').value; };
+$('stOv').oninput = () => { gmStyle.ov = $('stOv').value; };
+$('stLineW').onchange = styleSave; $('stOvW').onchange = styleSave;
+$('stReset').onclick = async () => { styleLoad(GM.style); await styleSave(); };
+$('gmReal').onchange = gmOptions;
+$('gmSim').onchange = () => { gmPdfLinks(); gmPreview(); };
+$('gmN').onchange = gmPreview;
+$('gmUndo').onclick = () => { gmCorners.pop(); gmPreview(); };
+$('gmLastCal').onclick = () => {
+  const c = state && (state.settings.game_corners || state.settings.sim_corners);
+  if (c && c.length === 4) { gmCorners = c.map(p => p.slice()); gmPreview(); }
+  else $('gmErr').textContent = 'Keine gespeicherte Kalibrierung.';
+};
+$('gmStart').onclick = gmStart;
+$('gmDel').onclick = () => post('/api/hit/delete_last');
+$('gmAbort').onclick = () => post('/api/game/stop');
+$('gmAgain').onclick = async () => { await post('/api/game/result/clear'); gmStart(); };
+$('gmBack').onclick = async () => { await post('/api/game/result/clear'); setMode('gamesetup'); await gmOptions(); };
+
+setMode('setup');
+poll();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

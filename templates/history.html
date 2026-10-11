@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LaserGun – Verlauf</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon.png">
+</head>
+<body class="role-{{ role }}{% if role == 'viewer' %} viewer{% endif %}">
+<header>
+  <div class="brand">Laser<span>Gun</span> <small class="ver">v{{ version }}</small></div>
+  <nav><a href="/">Training</a><a href="/history" class="on">Verlauf</a></nav>
+</header>
+
+<main>
+  <div style="display:flex;flex-direction:column;gap:1rem">
+    <section class="card">
+      <h3>Entwicklung Ø Ring pro Session</h3>
+      <canvas id="chart" style="width:100%;height:220px"></canvas>
+      <p class="hint" id="chartHint"></p>
+    </section>
+    <section class="card">
+      <h3>Sessions</h3>
+      <table>
+        <thead><tr><th>Datum</th><th>Notiz</th><th>Ziele</th><th>Schüsse</th><th>Summe</th><th>Ø</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+    <section class="card">
+      <h3>Distanzsimulation – Serien</h3>
+      <div id="simRecs"></div>
+      <table>
+        <thead><tr><th>Datum</th><th>Real→Sim</th><th>Stufe</th><th>Treffer</th><th>Quote</th><th>Lage</th><th>Ø Abw.</th><th></th></tr></thead>
+        <tbody id="simRows"></tbody>
+      </table>
+    </section>
+    <section class="card">
+      <h3>Fangschuss – Serien</h3>
+      <div id="gmSum"></div>
+      <table>
+        <thead><tr><th>Datum</th><th>Übung</th><th>Real→Sim</th><th>A / B / Wild / Fehl</th><th>A-Quote</th><th>Punkte</th><th>Lage</th><th></th></tr></thead>
+        <tbody id="gmRows"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <aside>
+    <section class="card hidden" id="detail">
+      <h3 id="dTitle">Session</h3>
+      <div class="stage" id="dStage">
+        <img id="dImg" alt="Snapshot">
+        <canvas id="dCv"></canvas>
+      </div>
+      <div class="kv"><span>Summe</span><b id="dTotal"></b></div>
+      <div class="kv"><span>Schüsse</span><b id="dShots"></b></div>
+      <div class="kv"><span>Ø Ring</span><b id="dAvg"></b></div>
+      <div class="kv"><span>Dauer</span><b id="dDur"></b></div>
+      <div id="dPer"></div>
+      <div class="shots" id="dSeq"></div>
+      <button id="dDel">Session löschen</button>
+    </section>
+  </aside>
+</main>
+<footer class="foot">LaserGun v{{ version }} · © 2026 Christian Holz · Freie Software unter <a href="/license" target="_blank">GPL-3.0-or-later</a> · ohne Gewährleistung</footer>
+
+<script src="/static/draw.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let sessions = [], cur = null;
+
+async function load() {
+  sessions = await (await fetch('/api/sessions')).json();
+  $('rows').innerHTML = sessions.map(s => `
+    <tr data-id="${s.id}" class="${cur && cur.id === s.id ? 'sel' : ''}">
+      <td>${fmtDate(s.started)}</td><td>${s.note || ''}</td><td>${s.n_targets}</td>
+      <td>${s.shots}</td><td>${s.total}</td><td>${s.avg ?? '–'}</td></tr>`).join('')
+    || '<tr><td colspan="6" class="hint">Noch keine Sessions.</td></tr>';
+  document.querySelectorAll('#rows tr[data-id]').forEach(tr => tr.onclick = () => show(+tr.dataset.id));
+  chart();
+}
+
+function chart() {
+  const c = $('chart'), ctx = c.getContext('2d'), d = devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * d; c.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const pts = sessions.filter(s => s.avg !== null).slice().reverse();
+  $('chartHint').textContent = pts.length < 2 ? 'Ab 2 Sessions mit Ringscheibe wird ein Verlauf angezeigt.' : `${pts.length} Sessions mit Wertung`;
+  const L = 34, R = 10, T = 10, B = 24, pw = W - L - R, ph = H - T - B;
+  ctx.font = '11px ui-monospace, Menlo, monospace'; ctx.fillStyle = '#8a929e'; ctx.strokeStyle = '#2c313a';
+  for (let v = 0; v <= 10; v += 2) {
+    const y = T + ph - v / 10 * ph;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke();
+    ctx.fillText(v, 8, y + 4);
+  }
+  if (!pts.length) return;
+  const x = i => L + (pts.length === 1 ? pw / 2 : i / (pts.length - 1) * pw);
+  const y = v => T + ph - v / 10 * ph;
+  ctx.strokeStyle = '#ff2d3b'; ctx.lineWidth = 2; ctx.beginPath();
+  pts.forEach((s, i) => i ? ctx.lineTo(x(i), y(s.avg)) : ctx.moveTo(x(i), y(s.avg)));
+  ctx.stroke();
+  // gleitender Schnitt über 5
+  if (pts.length >= 5) {
+    ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]); ctx.beginPath();
+    pts.forEach((s, i) => {
+      const w = pts.slice(Math.max(0, i - 4), i + 1), m = w.reduce((a, p) => a + p.avg, 0) / w.length;
+      i ? ctx.lineTo(x(i), y(m)) : ctx.moveTo(x(i), y(m));
+    });
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.fillStyle = '#ff2d3b';
+  pts.forEach((s, i) => { ctx.beginPath(); ctx.arc(x(i), y(s.avg), 3, 0, 2 * Math.PI); ctx.fill(); });
+  ctx.fillStyle = '#8a929e';
+  [0, pts.length - 1].forEach(i => {
+    const t = new Date(pts[i].started * 1000).toLocaleDateString('de-DE');
+    ctx.fillText(t, Math.min(W - 70, Math.max(L, x(i) - 30)), H - 6);
+  });
+}
+
+async function show(id) {
+  cur = await (await fetch('/api/sessions/' + id)).json();
+  const s = cur.summary;
+  $('detail').classList.remove('hidden');
+  $('dTitle').textContent = `Session ${fmtDate(cur.started)}${cur.note ? ' · ' + cur.note : ''}`;
+  $('dTotal').textContent = s.total; $('dShots').textContent = s.shots; $('dAvg').textContent = s.avg ?? '–';
+  const dur = Math.round((cur.ended || cur.started) - cur.started);
+  $('dDur').textContent = `${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')} min`;
+  $('dPer').innerHTML = cur.targets.map((t, i) => {
+    const th = cur.hits.filter(h => h.target === i);
+    return `<div class="kv"><span>Z${i + 1}</span><b>${th.length} Sch.${t.kind === 'ring' ? ' · ' + th.reduce((a, h) => a + (h.score || 0), 0) : ''}</b></div>`;
+  }).join('');
+  $('dSeq').innerHTML = cur.hits.map(h => `<span>${h.score ?? (h.target !== null ? 'Z' + (h.target + 1) : '✕')}</span>`).join('');
+  const img = $('dImg');
+  img.onload = drawDetail; img.onerror = () => { img.removeAttribute('src'); img.style.aspectRatio = cur.frame_w + '/' + cur.frame_h; drawDetail(); };
+  img.src = '/snapshot/' + id + '?t=' + Date.now();
+  load();
+}
+
+function drawDetail() {
+  const c = $('dCv'), ctx = c.getContext('2d'), r = $('dStage').getBoundingClientRect(), d = devicePixelRatio || 1;
+  c.width = r.width * d; c.height = r.height * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  cur.targets.forEach((t, i) => drawTarget(ctx, t, r.width, r.height, i));
+  cur.hits.forEach((h, i) => drawHit(ctx, h, r.width, r.height, i === cur.hits.length - 1));
+}
+
+$('dDel').onclick = async () => {
+  if (!cur || !confirm('Session wirklich löschen?')) return;
+  await fetch('/api/sessions/' + cur.id, { method: 'DELETE' });
+  cur = null; $('detail').classList.add('hidden'); load();
+};
+async function loadSim() {
+  const ss = await (await fetch('/api/sim/series')).json();
+  $('simRows').innerHTML = ss.map(s => {
+    const t = s.tendency, rate = s.n_shots ? Math.round(s.n_hits / s.n_shots * 100) + ' %' : '–';
+    return `<tr class="${s.complete ? '' : 'hint'}">
+      <td>${fmtDate(s.started)}</td><td>${s.real_m}→${s.sim_m} m</td>
+      <td>${s.stage + 1} · Ø ${s.d_sim / 10} cm</td><td>${s.n_hits}/${s.n_shots}${s.complete ? '' : ' (abgebr.)'}</td>
+      <td>${rate}</td><td>${t ? (t.systematic ? '⚠ ' : '') + t.dir + ' ' + t.mm + ' mm' : '–'}</td>
+      <td>${s.mean_dev ?? '–'} mm</td><td><button data-del="${s.id}" style="padding:.1rem .4rem">✕</button></td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="hint">Noch keine Serien.</td></tr>';
+  document.querySelectorAll('#simRows button[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm('Serie löschen?')) return;
+    await fetch('/api/sim/series/' + b.dataset.del, { method: 'DELETE' }); loadSim();
+  });
+  const dists = [...new Set(ss.filter(s => s.complete).map(s => s.sim_m))].sort((a, b) => a - b);
+  const recs = await Promise.all(dists.map(async d => [d, await (await fetch('/api/sim/recommend?sim=' + d)).json()]));
+  $('simRecs').innerHTML = recs.map(([d, r]) => `<p class="rec"><b>${d} m:</b> ${r.text}</p>`).join('');
+}
+
+const GM = {{ game_cfg|tojson }};
+async function loadGame() {
+  const ss = await (await fetch('/api/game/series')).json();
+  const title = e => (GM.exercises[e] || { title: e }).title;
+  $('gmRows').innerHTML = ss.map(s => `<tr class="${s.complete ? '' : 'hint'}">
+      <td>${fmtDate(s.started)}</td><td>${title(s.exercise)}</td><td>${s.real_m}→${s.sim_m} m</td>
+      <td>${s.n_a} / ${s.n_b} / ${s.n_c} / ${s.n_miss}${s.complete ? '' : ' (abgebr.)'}</td>
+      <td>${s.n_shots ? Math.round(s.n_a / s.n_shots * 100) + ' %' : '–'}</td><td>${s.points}/${5 * s.n_shots}</td>
+      <td>${s.dir ? s.dir + ' ' + (Math.hypot(s.mpi_x, s.mpi_y)).toFixed(1) + ' cm' : '–'}</td>
+      <td><button data-gdel="${s.id}" style="padding:.1rem .4rem">✕</button></td></tr>`).join('')
+    || '<tr><td colspan="8" class="hint">Noch keine Serien.</td></tr>';
+  document.querySelectorAll('#gmRows button[data-gdel]').forEach(b => b.onclick = async () => {
+    if (!confirm('Serie löschen?')) return;
+    await fetch('/api/game/series/' + b.dataset.gdel, { method: 'DELETE' }); loadGame();
+  });
+  // Übersicht je Übung (abgeschlossene Serien)
+  const by = {};
+  ss.filter(s => s.complete).forEach(s => { const b = by[s.exercise] ||= { n: 0, a: 0, k: 0, c: 0 }; b.c++; b.n += s.n_shots; b.a += s.n_a; b.k += s.n_a + s.n_b; });
+  $('gmSum').innerHTML = GM.order.filter(e => by[e]).map(e => {
+    const b = by[e];
+    return `<div class="kv"><span>${title(e)}</span><b>${b.c} Serien · A ${Math.round(b.a / b.n * 100)} % · tödlich ${Math.round(b.k / b.n * 100)} %</b></div>`;
+  }).join('');
+}
+loadGame();
+
+addEventListener('resize', () => { chart(); if (cur) drawDetail(); });
+load();
+loadSim();
+</script>
+</body>
+</html>

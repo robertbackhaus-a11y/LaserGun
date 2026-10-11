@@ -1,0 +1,236 @@
+# Copyright (C) 2026 Christian Holz
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Kamera-Thread + Laser-Erkennung (macOS AVFoundation / Windows DirectShow / Linux V4L2).
+
+Erkennung: Rot-Dominanz (R - max(G,B)), positive Differenz zum Vorframe,
+Schwelle -> größter Blob -> intensitätsgewichteter Schwerpunkt.
+"""
+import logging
+import sys
+import threading
+import time
+from collections import deque
+
+import cv2
+import numpy as np
+
+log = logging.getLogger("lasergun.cam")
+
+
+class Camera:
+    def __init__(self, index=0, width=1280, height=720, fps=30, on_hit=None, on_open=None, resolver=None):
+        self.index = int(index)
+        self.resolver = resolver    # liefert vor jedem Öffnen den aktuellen Index (Gerät per Name)
+        self.device = ""            # Name des geöffneten Geräts (falls bekannt)
+        self.req = (width, height, fps)
+        self.on_hit = on_hit
+        self.on_open = on_open      # nach jedem (Neu-)Verbinden, z. B. Belichtung wieder setzen
+        self.reconnects = 0
+        self.stall_s = 3.0
+        self.threshold = 45
+        self.min_area = 3
+        self.cooldown = 0.25
+        self.size = (width, height)
+        self.ok = False
+        self.error = ""
+        self.fps = 0.0
+        self.noise = 0
+        self.last_peak = None
+        self._peaks = deque(maxlen=30)
+        self._lock = threading.Lock()
+        self._frame = None
+        self._jpeg = None
+        self._stop = threading.Event()
+        self._thread = None
+        self._props = {}        # ausstehende OpenCV-Properties (im Kamera-Thread gesetzt)
+
+    # --- Steuerung -------------------------------------------------------
+    def start(self):
+        self._stop = threading.Event()          # eigenes Stop-Signal je Thread (alter Thread bleibt gestoppt)
+        self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
+
+    def switch(self, index):
+        self.stop()
+        self.index = int(index)
+        with self._lock:
+            self._frame = self._jpeg = None
+        self.start()
+
+    def set_props(self, props):
+        with self._lock:
+            self._props.update(props)
+
+    def get_jpeg(self):
+        with self._lock:
+            return self._jpeg
+
+    def get_frame(self):
+        with self._lock:
+            return None if self._frame is None else self._frame.copy()
+
+    def status(self):
+        return {"ok": self.ok, "error": self.error, "fps": round(self.fps, 1),
+                "noise": self.noise, "last_peak": self.last_peak,
+                "w": self.size[0], "h": self.size[1], "index": self.index, "reconnects": self.reconnects,
+                "device": self.device}
+
+    # --- Loop ------------------------------------------------------------
+    def _open(self):
+        if self.resolver:
+            try:
+                self.index, self.device = self.resolver()
+            except Exception as e:  # noqa: BLE001
+                log.warning("Geräteauflösung fehlgeschlagen: %s", e)
+        if sys.platform == "darwin":
+            backend = cv2.CAP_AVFOUNDATION
+        elif sys.platform.startswith("win"):
+            backend = cv2.CAP_DSHOW
+        else:
+            backend = cv2.CAP_V4L2
+        t0 = time.time()
+        cap = cv2.VideoCapture(self.index, backend)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(self.index)
+        log.info("Öffne Kamera %s (%s): %s in %.2fs", self.index, self.device or "?",
+                 "ok" if cap.isOpened() else "FEHLER", time.time() - t0)
+        if not cap.isOpened():
+            return cap
+        w, h, fps = self.req
+        if sys.platform != "darwin":
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FPS, fps)
+        # macOS: kein FPS setzen – AVFoundation sperrt dafür das Gerät und kollidiert mit langer Belichtung
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        return cap
+
+    def _fail_hint(self):
+        return {"darwin": "Kamerazugriff für Terminal erlaubt? Andere App (FaceTime, Teams, Photo Booth) nutzt die Kamera?",
+                "win32": "Windows: Einstellungen › Datenschutz › Kamera › Desktop-Apps erlauben."}.get(
+            sys.platform, "Linux: Benutzer in Gruppe 'video'? (neu anmelden)")
+
+    def _run(self, stop):
+        """Öffnen mit Wiederholung + Watchdog: bleibt der Stream hängen, wird neu verbunden."""
+        tries = 0
+        while not stop.is_set():
+            tries += 1
+            cap = self._open()
+            if not cap.isOpened() or not self._warmup(cap, stop):
+                cap.release()
+                if stop.is_set():
+                    break
+                self.ok = False
+                self.error = (f"Kamera {self.index} startet nicht (Versuch {tries}) – {self._fail_hint()} "
+                              "Neuer Versuch läuft automatisch …")
+                stop.wait(min(5.0, 0.5 * tries))
+                continue
+            self.ok, self.error = True, ""
+            if tries > 1 or self.reconnects:
+                print(f"Kamera {self.index} verbunden (Versuch {tries}, Neuverbindungen {self.reconnects})")
+            tries = 0
+            if self.on_open:
+                try:
+                    self.on_open()
+                except Exception as e:  # noqa: BLE001
+                    print("on_open Fehler:", e)
+            stalled = self._loop(cap, stop)
+            cap.release()
+            if stop.is_set():
+                break
+            self.ok = False
+            if stalled and not stop.is_set():
+                log.warning("Kamerabild hängt seit %.0fs – neu verbinden", self.stall_s)
+                self.reconnects += 1
+                self.error = "Kamerabild hängt – verbinde neu …"
+                stop.wait(1.0)
+
+    def _warmup(self, cap, stop, timeout=6.0):
+        """Erst ok, wenn wirklich Bilder kommen (macOS liefert nach dem Öffnen oft erst nichts)."""
+        t_end, good = time.time() + timeout, 0
+        while time.time() < t_end and not stop.is_set():
+            ok, frame = cap.read()
+            if ok and frame is not None and frame.size:
+                good += 1
+                if good >= 3:
+                    log.info("Kamera %s liefert Bilder %dx%d", self.index, frame.shape[1], frame.shape[0])
+                    return True
+            else:
+                time.sleep(0.05)
+        log.warning("Kamera %s geöffnet, aber keine Bilder in %.0fs (%d gültig)", self.index, timeout, good)
+        return False
+
+    def _loop(self, cap, stop):
+        """Bildschleife. Rückgabe True = Stream hängt (Neuverbindung nötig), False = gestoppt."""
+        prev, last_hit = None, 0.0
+        t0, n, last_ok = time.time(), 0, time.time()
+        while not stop.is_set():
+            if self._props:
+                with self._lock:
+                    props, self._props = self._props, {}
+                for k, v in props.items():
+                    cap.set(k, v)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                if time.time() - last_ok > self.stall_s:
+                    return True
+                time.sleep(0.02)
+                continue
+            last_ok = time.time()
+            h, w = frame.shape[:2]
+            self.size = (w, h)
+            b, g, r = cv2.split(frame)
+            red = cv2.GaussianBlur(cv2.subtract(r, cv2.max(g, b)), (3, 3), 0)
+            hit = False
+            if prev is not None and prev.shape == red.shape:
+                diff = cv2.subtract(red, prev)          # nur neu auftauchendes Rot
+                peak = int(diff.max())
+                now = time.time()
+                if peak >= self.threshold and now - last_hit >= self.cooldown:
+                    hit = self._detect(diff, peak, w, h)
+                    if hit:
+                        last_hit = now
+                if not hit:
+                    self._peaks.append(peak)
+                    self.noise = int(np.percentile(self._peaks, 95))
+            prev = red
+
+            ok2, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            with self._lock:
+                self._frame = frame
+                if ok2:
+                    self._jpeg = jpg.tobytes()
+            n += 1
+            if time.time() - t0 >= 1.0:
+                self.fps, t0, n = n / (time.time() - t0), time.time(), 0
+        return False
+
+    def _detect(self, diff, peak, w, h):
+        _, mask = cv2.threshold(diff, self.threshold - 1, 255, cv2.THRESH_BINARY)
+        n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if n <= 1:
+            return False
+        i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        if stats[i, cv2.CC_STAT_AREA] < self.min_area:
+            return False
+        x, y, bw, bh = (int(v) for v in stats[i, :4])
+        roi = diff[y:y + bh, x:x + bw].astype(np.float32) * (labels[y:y + bh, x:x + bw] == i)
+        m = roi.sum()
+        if m > 0:
+            ys, xs = np.mgrid[0:bh, 0:bw]
+            cx, cy = x + (roi * xs).sum() / m, y + (roi * ys).sum() / m
+        else:
+            cx, cy = cents[i]
+        self.last_peak = peak
+        if self.on_hit:
+            try:
+                self.on_hit(float(cx) / w, float(cy) / h, peak)
+            except Exception as e:  # noqa: BLE001
+                print("on_hit Fehler:", e)
+        return True

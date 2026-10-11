@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LaserGun – Anmelden</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon.png">
+</head>
+<body>
+<header>
+  <div class="brand">Laser<span>Gun</span> <small class="ver">v{{ version }}</small></div>
+  <nav><a href="/">Zuschauen</a></nav>
+</header>
+<main style="grid-template-columns:minmax(0,360px);justify-content:center">
+  <form class="card" method="post" action="/login">
+    <h3>Bedienung freischalten</h3>
+    <p class="hint">Ohne Anmeldung kannst du Bild und Treffer ansehen. Für die Bedienung das Passwort eingeben, das am Trainingsrechner unter „Netzwerk“ gesetzt ist.</p>
+    <input type="password" name="pw" placeholder="Passwort" autofocus>
+    <button class="primary" type="submit">Anmelden</button>
+    {% if err %}<p class="err">{{ err }}</p>{% endif %}
+  </form>
+</main>
+</body>
+</html>

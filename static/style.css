@@ -1,0 +1,65 @@
+/* Copyright (C) 2026 Christian Holz – SPDX-License-Identifier: GPL-3.0-or-later */
+:root{--bg:#0e1013;--panel:#171a1f;--panel2:#1f232a;--line:#2c313a;--ink:#e6e8eb;--dim:#8a929e;
+  --acc:#ff2d3b;--blue:#3fb6ff;--yel:#ffd23f;--good:#28d17c;--mono:ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,system-ui,sans-serif}
+header{display:flex;align-items:center;gap:1rem;padding:.7rem 1rem;border-bottom:1px solid var(--line)}
+header .brand{font-weight:700;letter-spacing:.04em}
+header .brand span{color:var(--acc)}
+header nav{margin-left:auto;display:flex;gap:.8rem}
+header a{color:var(--dim);text-decoration:none}header a.on,header a:hover{color:var(--ink)}
+main{display:grid;grid-template-columns:1fr 330px;gap:1rem;padding:1rem;align-items:start}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.stage{position:relative;background:#000;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.stage img{display:block;width:100%;height:auto}
+.stage canvas{position:absolute;inset:0;width:100%;height:100%}
+.stage.draw canvas{cursor:crosshair}
+aside{display:flex;flex-direction:column;gap:1rem}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:.9rem;display:flex;flex-direction:column;gap:.6rem}
+.card h3{margin:0;font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-family:var(--mono)}
+button,select,input[type=text],input[type=number],input[type=password]{font:inherit;background:var(--panel2);color:var(--ink);
+  border:1px solid var(--line);border-radius:5px;padding:.5rem .7rem}
+button{cursor:pointer}button:hover{border-color:var(--acc)}
+button.primary{background:#5a1117;border-color:var(--acc)}button.primary:hover{background:var(--acc)}
+button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:.5rem;align-items:center}.row>*{flex:1}
+.hint{color:var(--dim);font-size:.82rem}
+.big{font:700 2.4rem/1 var(--mono);font-variant-numeric:tabular-nums}
+.kv{display:flex;justify-content:space-between;font-family:var(--mono);font-size:.85rem}
+.kv{gap:.6rem}.kv span{flex-shrink:0}.kv b{font-weight:600;text-align:right}
+.tlist div{display:flex;justify-content:space-between;align-items:center;padding:.3rem 0;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:.85rem}
+.tlist button{padding:.15rem .5rem;font-size:.75rem}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.shots{font-family:var(--mono);font-size:.85rem;max-height:180px;overflow:auto;display:flex;flex-wrap:wrap;gap:.3rem}
+.shots span{background:var(--panel2);border-radius:4px;padding:.1rem .4rem}
+.shots span.last{background:var(--acc);color:#fff}
+.err{color:var(--acc)}
+.meter{height:6px;background:var(--panel2);border-radius:3px;position:relative;overflow:hidden}
+.meter i{position:absolute;left:0;top:0;bottom:0;background:var(--good)}
+.meter b{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--acc)}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:.85rem}
+th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}
+tr.sel,tbody tr:hover{background:var(--panel2);cursor:pointer}
+.hidden{display:none!important}
+.shots span.ok{color:var(--good)}.shots span.miss{color:var(--acc)}
+.shots span.ok.last,.shots span.miss.last{color:#fff}
+.rec{margin:0;padding:.5rem .6rem;border-left:3px solid var(--yel);background:var(--panel2);font-size:.88rem}
+.seg{display:flex;gap:.3rem}.seg button{flex:1;padding:.45rem .3rem;font-size:.8rem}
+.seg button.on{background:#5a1117;border-color:var(--acc)}
+.shots span.zA{color:var(--good)}.shots span.zB{color:var(--yel)}.shots span.zC{color:#ff8a3d}.shots span.zX{color:var(--acc)}
+.shots span.zA.last,.shots span.zB.last,.shots span.zC.last,.shots span.zX.last{color:#fff}
+.kv.zA span{color:var(--good)}.kv.zB span{color:var(--yel)}
+.ver{font:500 .7rem var(--mono);color:var(--dim);letter-spacing:0}
+details summary{cursor:pointer;margin-bottom:.4rem}
+details[open]{display:flex;flex-direction:column;gap:.5rem}
+input[type=color]{flex:0 0 2.6rem;height:2rem;padding:.1rem;background:var(--panel2);border:1px solid var(--line);border-radius:5px}
+.viewer-only{display:none!important}
+body.viewer .viewer-only{display:flex!important}
+body.viewer #progCard,body.viewer #setupCard,body.viewer #simCard,body.viewer #gmCard,body.viewer .cfgcard,
+body.viewer aside button,body.viewer aside select,body.viewer aside input,
+body.viewer button[data-del],body.viewer button[data-gdel],body.viewer #dDel{display:none!important}
+body:not(.role-local) .localonly{display:none!important}
+.badge{font:600 .7rem var(--mono);padding:.15rem .45rem;border:1px solid var(--line);border-radius:4px;color:var(--yel)}
+header nav{align-items:center}
+.foot{padding:.6rem 1rem 1.2rem;color:var(--dim);font-size:.75rem;text-align:center}
+.foot a,.card a{color:var(--blue)}

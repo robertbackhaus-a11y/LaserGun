@@ -1,0 +1,5 @@
+flask>=3.0
+opencv-python-headless>=4.10,<5
+numpy
+pyobjc-framework-AVFoundation; sys_platform == "darwin"
+PySide6-Essentials>=6.5; platform_machine != "armv7l" and platform_machine != "armv6l"
