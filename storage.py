@@ -56,6 +56,17 @@ def init():
             series_id INTEGER NOT NULL, ts REAL, nx REAL, ny REAL,
             wx REAL, wy REAL, zone TEXT, points INTEGER);
         CREATE INDEX IF NOT EXISTS game_shots_series ON game_shots(series_id);
+        CREATE TABLE IF NOT EXISTS drill_series(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            started REAL NOT NULL, ended REAL, distance REAL, n_planned INTEGER, cfg TEXT,
+            n_shots INTEGER DEFAULT 0, n_a INTEGER DEFAULT 0, n_c INTEGER DEFAULT 0, n_d INTEGER DEFAULT 0,
+            n_miss INTEGER DEFAULT 0, n_early INTEGER DEFAULT 0, mean_rt REAL, median_rt REAL, best_rt REAL,
+            sd_rt REAL, mean_total REAL, sum_total REAL, complete INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS drill_shots(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            series_id INTEGER NOT NULL, idx INTEGER, ts REAL, delay REAL, rt REAL, zone TEXT,
+            penalty REAL, total REAL, nx REAL, ny REAL, early INTEGER);
+        CREATE INDEX IF NOT EXISTS drill_shots_series ON drill_shots(series_id);
         """)
         # Nach Absturz offene Sessions schließen
         c.execute("""UPDATE sessions SET ended = COALESCE(
@@ -74,6 +85,14 @@ def init():
                         n_c=(SELECT COUNT(*) FROM game_shots WHERE series_id = game_series.id AND zone='C'),
                         n_miss=(SELECT COUNT(*) FROM game_shots WHERE series_id = game_series.id AND zone IS NULL),
                         points=(SELECT COALESCE(SUM(points),0) FROM game_shots WHERE series_id = game_series.id)
+                     WHERE ended IS NULL""")
+        # Reaktionstraining: nach einem Absturz offene Serien abschließen (ohne Schüsse: entfernen)
+        c.execute("""DELETE FROM drill_series WHERE ended IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM drill_shots WHERE series_id = drill_series.id)""")
+        c.execute("""UPDATE drill_series SET complete=0, ended=COALESCE(
+                        (SELECT MAX(ts) FROM drill_shots WHERE series_id = drill_series.id), started),
+                        n_shots=(SELECT COUNT(*) FROM drill_shots WHERE series_id = drill_series.id AND early=0),
+                        n_early=(SELECT COUNT(*) FROM drill_shots WHERE series_id = drill_series.id AND early=1)
                      WHERE ended IS NULL""")
 
 
@@ -254,3 +273,53 @@ def game_delete(series_id):
     with db() as con:
         con.execute("DELETE FROM game_shots WHERE series_id=?", (series_id,))
         con.execute("DELETE FROM game_series WHERE id=?", (series_id,))
+
+
+# --- Reaktionstraining -----------------------------------------------------------
+def drill_create(started, cfg):
+    with db() as con:
+        return con.execute("INSERT INTO drill_series(started, distance, n_planned, cfg) VALUES(?,?,?,?)",
+                           (started, cfg["distance"], cfg["n"], json.dumps(cfg))).lastrowid
+
+
+def drill_add_shot(series_id, s):
+    with db() as con:
+        return con.execute("""INSERT INTO drill_shots(series_id, idx, ts, delay, rt, zone, penalty, total, nx, ny, early)
+                              VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                           (series_id, s["idx"], s["ts"], s["delay"], s["rt"], s["zone"], s["penalty"], s["total"],
+                            s["x"], s["y"], int(bool(s.get("early"))))).lastrowid
+
+
+def drill_finish(series_id, ended, st, complete):
+    c = st["count"]
+    with db() as con:
+        con.execute("""UPDATE drill_series SET ended=?, n_shots=?, n_a=?, n_c=?, n_d=?, n_miss=?, n_early=?,
+                       mean_rt=?, median_rt=?, best_rt=?, sd_rt=?, mean_total=?, sum_total=?, complete=? WHERE id=?""",
+                    (ended, st["n"], c["A"], c["C"], c["D"], c["miss"], st["early"], st["mean_rt"], st["median_rt"],
+                     st["best_rt"], st["sd_rt"], st["mean_total"], st["sum_total"], int(complete), series_id))
+
+
+def drill_list(complete_only=False):
+    q = "SELECT * FROM drill_series WHERE ended IS NOT NULL" + (" AND complete=1" if complete_only else "")
+    with db() as con:
+        rows = [dict(r) for r in con.execute(q + " ORDER BY started DESC")]
+    for r in rows:
+        r.pop("cfg", None)
+    return rows
+
+
+def drill_get(series_id):
+    with db() as con:
+        r = con.execute("SELECT * FROM drill_series WHERE id=?", (series_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["cfg"] = json.loads(d["cfg"] or "{}")
+        d["shots"] = [dict(x) for x in con.execute("SELECT * FROM drill_shots WHERE series_id=? ORDER BY id", (series_id,))]
+    return d
+
+
+def drill_delete(series_id):
+    with db() as con:
+        con.execute("DELETE FROM drill_shots WHERE series_id=?", (series_id,))
+        con.execute("DELETE FROM drill_series WHERE id=?", (series_id,))

@@ -39,9 +39,10 @@ class Schema(StorageCase):
     def test_tables_and_indexes(self):
         names = {r[0] for r in self.rows("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(names - {"sqlite_sequence"},
-                         {"sessions", "hits", "sim_series", "sim_shots", "game_series", "game_shots"})
+                         {"sessions", "hits", "sim_series", "sim_shots", "game_series", "game_shots",
+                          "drill_series", "drill_shots"})                # drill_*: Reaktionstraining (2.2.5), additiv
         idx = {r[0] for r in self.rows("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'")}
-        self.assertEqual(idx, {"hits_session", "sim_shots_series", "game_shots_series"})
+        self.assertEqual(idx, {"hits_session", "sim_shots_series", "game_shots_series", "drill_shots_series"})
 
     def test_columns_are_unchanged_from_2_0_1(self):
         cols = lambda t: [r[1] for r in self.rows(f"PRAGMA table_info({t})")]  # noqa: E731

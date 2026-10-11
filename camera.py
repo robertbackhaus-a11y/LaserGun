@@ -195,6 +195,10 @@ class Camera:
         self._meter = FpsMeter()
         self.noise = 0
         self.last_peak = None
+        # Zeitpunkt (time.monotonic) des Bildes, das den gerade gemeldeten Treffer enthält – nur während des on_hit-Aufrufs gesetzt.
+        # Es ist der Zeitpunkt, zu dem cap.read() das Bild geliefert hat, nicht der Belichtungszeitpunkt (Kamera-Puffer und
+        # Belichtungsdauer liegen davor). Das Reaktionstraining misst damit; die Unsicherheit ist dort dokumentiert.
+        self.hit_time = None
         self._peaks = deque(maxlen=30)
         self._lock = threading.Lock()
         self._frame = None
@@ -520,7 +524,8 @@ class Camera:
                 time.sleep(0.02)
                 continue
             last_ok = time.time()
-            self._meter.add(time.monotonic())
+            t_frame = time.monotonic()                  # Bildzeitpunkt: gleiche Uhr wie das Startsignal des Reaktionstrainings
+            self._meter.add(t_frame)
             self.fps = self._meter.fps()
             h, w = frame.shape[:2]
             self.size = (w, h)
@@ -528,7 +533,7 @@ class Camera:
             peak, found = self.detector.step(frame, self.threshold, self.min_area, now - last_hit >= self.cooldown)
             if found:
                 last_hit = now
-                self._report(found, w, h)
+                self._report(found, w, h, t_frame)
             elif peak is not None:
                 if now - self._reject_log >= 2.0 and (self.detector.rejected or peak >= self.threshold):
                     self._reject_log = now
@@ -548,11 +553,14 @@ class Camera:
                     self._jpeg = jpg.tobytes()
         return False
 
-    def _report(self, found, w, h):
+    def _report(self, found, w, h, t_frame=None):
         cx, cy, hit_peak = found
         self.last_peak = hit_peak
         if self.on_hit:
+            self.hit_time = t_frame
             try:
                 self.on_hit(float(cx) / w, float(cy) / h, hit_peak)
             except Exception:  # noqa: BLE001
                 log.exception("on_hit-Fehler (Treffer bei %.4f|%.4f nicht verarbeitet)", float(cx) / w, float(cy) / h)
+            finally:
+                self.hit_time = None

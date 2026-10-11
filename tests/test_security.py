@@ -160,7 +160,8 @@ class ContentTypes(ApiCase):
 
     def test_every_json_route_rejects_a_non_object(self):
         for path in ("/api/net", "/api/fit", "/api/session/start", "/api/settings", "/api/camera", "/api/exposure",
-                     "/api/sim/preview", "/api/sim/start", "/api/game/style", "/api/game/preview", "/api/game/start"):
+                     "/api/sim/preview", "/api/sim/start", "/api/game/style", "/api/game/preview", "/api/game/start",
+                     "/api/drill/start"):
             r = self.c.post(path, data="[]", content_type="application/json")
             self.assertEqual(r.status_code, 400, path)
             r = self.c.post(path, data="{}", content_type="text/plain")
