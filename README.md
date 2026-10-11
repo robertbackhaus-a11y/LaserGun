@@ -182,6 +182,7 @@ Die Software wird **ohne jede Gewährleistung** bereitgestellt. Lizenzen der ver
 
 `data/lasergun.db` (SQLite: Sessions, Treffer und die Serien von Distanzsimulation, Fangschuss und Reaktion), `data/snapshots/` (Kamerabild je Session), `data/settings.json`, `data/lasergun.log` (Protokoll).
 Backup = `data/` kopieren. Neue Tabellen legt LaserGun beim Start selbst an; vorhandene Trainingsdaten bleiben erhalten.
+Lässt sich beim Beenden einer Einheit nicht in die Datenbank schreiben (Datenträger voll, Datei gesperrt), beendet LaserGun die Einheit trotzdem, zeigt die Ergebnisse an und meldet in der Statusleiste „Speichern fehlgeschlagen“. Die Ergebnisse sind dann möglicherweise nicht dauerhaft gesichert. Ist die Datenbankdatei unlesbar, legt LaserGun sie als `lasergun.db.corrupt-<Zeit>` beiseite (nicht gelöscht) und beginnt mit einer neuen.
 
 ## Fehler
 
@@ -190,6 +191,8 @@ Backup = `data/` kopieren. Neue Tabellen legt LaserGun beim Start selbst an; vor
 | Kamera lässt sich nicht öffnen | Kamerarecht für Terminal, anderen Index probieren, andere Apps (FaceTime/Zoom) schließen |
 | Kamera startet nicht sauber / Bild hängt | App versucht es automatisch erneut. Sonst „Kamera neu verbinden“ (Kamera-Panel). Andere Apps mit Kamerazugriff schließen, USB direkt statt über Hub. iPhone-Kontinuitätskamera kann die Indizes verschieben |
 | Port belegt | `PORT=5055 python3 run.py` |
+| Meldung „Speichern fehlgeschlagen“ in der Statusleiste | Freien Platz und Schreibrechte für den Ordner `data/` prüfen, `data/lasergun.log` ansehen; die angezeigten Ergebnisse dieser Einheit kopieren, bevor LaserGun beendet wird |
+| Meldung „Der Anwendungsdienst antwortet nicht“ / „Unvollständige Antwort“ | Die Oberfläche zeigt den letzten gültigen Stand und erholt sich selbst, sobald der Dienst wieder antwortet; hält es an, LaserGun neu starten und `data/lasergun.log` prüfen |
 | Pakete kaputt | Installer erneut ausführen (legt `.venv` bei Bedarf neu an) |
 | Zugriff vom iPad/Handy | Panel Netzwerk → freigeben → neu starten (siehe oben) |
 | Reaktionstraining startet nicht / kein Startton | „Ton testen“ im Reaktions-Panel; Audioausgabe und Lautstärke prüfen; `sounddevice` bzw. unter Linux `libportaudio2` installieren (Installer erneut ausführen) oder ein Abspielprogramm bereitstellen. Ohne Startton wird nichts gemessen |
