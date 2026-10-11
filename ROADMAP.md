@@ -1,0 +1,107 @@
+# LaserGun – Entwicklungsroadmap ab 2.0.1
+
+Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.0.2 sind Planungsvorschläge.
+
+## Leitlinien
+
+- Version 2.0.1 bleibt unveränderte Baseline: privates Repository `robertbackhaus-a11y/LaserGun`, `main`, Tag `v2.0.1`, laut Phase 5 Commit `c5e23ac482aa217805ed8069b2ca42cb52cb8ffa`.
+- Keine Komplettneuentwicklung, kein Frameworkwechsel, keine Abschaffung von Qt oder Web; drei vorhandene Trainingsprogramme bleiben funktionsfähig.
+- Vor jeder Änderung Regressionstest, eigener Branch/PR, Review, messbare Abnahme; Datenbankmigrationen mit Backup und Migrationsprüfung.
+- Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
+- P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
+
+## Vorgeschlagene Releasefolge
+
+| Release | Ziel | Hauptarbeiten | Abnahme / Exit-Kriterien |
+|---|---|---|---|
+| **2.0.1** | Gesicherte Ausgangsbasis | Git-Tag, Originalquellen, keine Modifikation | privates Remote und Tag verifiziert (Phase 5) |
+| **2.0.2** | Technische Absicherung | API-Origin/Host und Content-Type, Kamera-Exception/Release/Reconnect, Lock-Hygiene, atomares `settings.json`, Eingabevalidierung, Löschbestätigung Qt, erste Geometrie-/Persistenztests | API-Sicherheitsregression und Wertungsreferenztests bestanden; keine fachliche Änderung |
+| **2.1.0** | Mess- und Testplattform | Erkennung ohne Kamera aufrufbar, verlustfreie Frame-Aufzeichnung mit Metadaten, Replay, synthetische Testfälle, Timing und Kamera-Soll/Ist-Diagnose | Replay deterministisch; TP/FP/FN, Positionsfehler, Frame- und Callback-Dauer auswertbar |
+| **2.2.0** | Erkennungsgenauigkeit | Blob-Score/Größen- und Formfilter vergleichen, Pixelkoordinaten-Offset prüfen, Schutzfenster bei Belichtungswechsel, Pulssignatur und Kamera-Rückprüfung untersuchen; Optimierungen selektiv übernehmen | messbarer Qualitätsgewinn ohne nachteiligen Recall; Referenzdaten für mehrere Bedingungen |
+| **2.3.0** | Architektur und Daten | Zustandsklasse, vereinheitlichte serverseitige Aggregation, Qt-Fehlerpfade/Blockaden, `PRAGMA user_version`, additive Migrationen, Kalibrier-/Geometrie-/App-Version und Erkennungsparameter je Einheit persistieren | Bestehende DB migriert ohne Datenverlust, Sim/Game-Auswertung historisch reproduzierbar, Qt/Web gleichwertig |
+| **2.4.0** | Erweiterbarkeit und Funktionen | Entscheidung Datenquelle `scheiben/` vs. `game.py`, versionierte Scheibendefinition, Zonenzuordnung und Punkte flexibler, Session-Export/Detailauswertung, neue Scheibentypen nach fachlicher Freigabe | alte Übungs-IDs und Ergebnisse gültig, neue Definition mit Regressionstest, vollständige Darstellung in beiden UIs |
+| **3.0.0** | Belastbare Produktfreigabe | reproduzierbare Dependencies, Installer/Update/Uninstall-Tests Windows/macOS/Linux, Backup/Restore, Dokumentation, CI, Hardware-Testmatrix und Freigabekriterien | sauberer Greenfield-Rollout, Upgrade von 2.0.1, Restore und reale Hardwaretests nachgewiesen |
+
+## Epic-Backlog und Reihenfolge
+
+### E0 – Governance / Freigabe
+
+- GitHub-PR-Workflow und Referenz `v2.0.1` sichern. Keine Force-Pushes oder nachträglichen Änderungen am Tag.
+- Die Review-Berichte im Repo als Dokumentation versionieren, sofern vom Maintainer gewünscht.
+- Separaten Qualitäts-/Security-Review ausführen: der bislang als Phase 5 bezeichnete Bericht ist Architektur, nicht Security.
+
+### E1 – Safety Net und Sicherheit (2.0.2)
+
+- **SEC-01:** `app.py` Schreibendpunkte, besonders `/api/net`, gegen Browser-Cross-Site-Zugriffe und DNS-Rebinding absichern (Phase 1 C-1). Sicherheits- und Negativtests erstellen.
+- **CAM-01:** `_run/_loop` Ausnahmebehandlung, Kamera-Freigabe, Log und Wiederanlauf (Phase 5 A-2).
+- **ARC-01:** Lock-Haltezeiten in `/api/state` und Sessionstart verkürzen; Semantik der JSON-Antwort erhalten (Phase 5 A-1/A-5).
+- **CFG-01:** Einstellungen atomar mit eigenem Lock speichern; beschädigte Datei melden statt stumm defaults zu übernehmen (Phase 5 A-3).
+- **TEST-01:** Referenzpunkte und Grenzfälle für `scoring`, `circles`, `game`, temporäre SQLite-Datenbank (Phasen 2/4/5).
+- **UI-01:** Qt-Löschbestätigung, defensive Behandlung fehlerhafter API-Antworten (Phase 2 F-1; Phase 5 A-6).
+
+### E2 – Detektor-Messbarkeit (2.1.0)
+
+- **CV-01:** Detektor aus Kameralebenszyklus entkoppeln, algorithmisch identisches Verhalten.
+- **CV-02:** Verlustfreie Frameaufzeichnung mit Zeitstempel, Parametern, Annotation; Replay ohne Hardware.
+- **CV-03:** Metriken TP/FP/FN, False Positives/min, Trefferpositionsfehler, Latenz; synthetische Frame-Sets.
+- **CV-04:** Instrumentierung tatsächlicher Kameraeigenschaften und getrennte Verarbeitungs-, Callback-, Speicher- und Anzeigedauer.
+
+### E3 – Erkennungsoptimierung (2.2.0)
+
+- **CV-05:** Blobauswahl nach aussagekräftigem Score vs. nur Größe, obere Flächenbegrenzung/Filter; messbasierte Annahme.
+- **CV-06:** 0,5-Pixel-Konventionsabweichung mit synthetischen Punkten validieren.
+- **CV-07:** Impuls-Anstieg/Abfall und Sperrzeit vergleichen; keine unnötige Verzögerung einführen.
+- **CAM-02:** Angefordert vs. tatsächlich wirksam für Belichtung/Gain/FPS; Schutz bei Parameteränderung.
+- **PERF-01:** JPEG nur bei Bedarf / Frame-Kopien vermeiden, nur nach Vorher-Nachher-Messung.
+- **PERF-02:** Queue für Trefferpersistenz nur nach nachgewiesener Blockade – Risiko des Verlusts nichtpersistierter Treffer beachten (Phase 5).
+
+### E4 – Daten und Wartbarkeit (2.3.0)
+
+- **DB-01:** Schema-Versionierung und additive Migration mit Backup.
+- **DB-02:** Eckpunkte, Bildgröße, Geometrieversion, Programmversion und Kamera-/Erkennungsparameter pro Serie; Peak bei Sim/Game.
+- **ARC-02:** Gekapselter Zustand in `app.py`, API-Vertrag unverändert.
+- **ARC-03:** Server als einheitliche Quelle für Ø Ring, Zonenpunkte und Serienkennzahlen; Qt und Web ziehen identische Werte.
+- **UI-02:** Qt-Aufrufe mit langer Dauer isolieren; alte Zuschauer-Ergebnisse in abgestimmter Zustandssemantik behandeln.
+
+### E5 – Funktionale Erweiterbarkeit (2.4.0)
+
+- **TARGET-01:** Konflikt Vorlage ↔ Code beim Schwarzwild-Seitenkopf und Maßstab 1:3,5 fachlich entscheiden (Phase 4 D-6/D-7).
+- **TARGET-02:** Versionierte Definitionen mit eindeutigen IDs; pragmatisches Zwei-Ebenen-Modell (Bildraumziel `Target`, Papierscheibe für Sim/Game) statt erzwungenem Universalmodell.
+- **TARGET-03:** Zonenwerte und Farben datengetrieben, ohne feste A/B/C-Voraussetzungen; nur mit passender Datenmigration.
+- **FEATURE-01:** CSV-Export, historische Sessiondetails, nach Bedarf weitere Scheibentypen/Trainingsmodi.
+
+### E6 – Release-Qualität (3.0.0)
+
+- **OPS-01:** reproduzierbare Installation / getestete Abhängigkeitsversionen und Herkunft externer Hilfsprogramme.
+- **OPS-02:** Greenfield, Update, Deinstallation, Sicherung und Wiederherstellung auf Zielplattformen.
+- **OPS-03:** CI mit Syntax, Unit-/Integration-, Security- und Replay-Regressionstests; definierte Unterstützungsmatrix Kameras/Betriebssysteme.
+- **OPS-04:** Release-Checkliste, Changelog, bekannte Einschränkungen, Bedienungs-/Diagnosehinweise.
+
+## Abhängigkeiten und Meilensteine
+
+```mermaid
+flowchart LR
+  B[2.0.1 Baseline] --> S[2.0.2 Sicherheit und Referenztests]
+  S --> M[2.1.0 Replay und Metriken]
+  M --> D[2.2.0 Detektoroptimierung]
+  S --> A[2.3.0 Architektur und Migration]
+  A --> F[2.4.0 Scheiben und Funktionen]
+  D --> R[3.0.0 Freigabe]
+  F --> R
+```
+
+- **Gate G0:** Git-Baseline reproduzierbar wiederherstellbar.
+- **Gate G1:** Sicherheitsfixes und Wertungsreferenzen unter CI geprüft.
+- **Gate G2:** Detektor exakt reproduzierbar und messbar.
+- **Gate G3:** Änderungen bestehen Blindvergleich gegen Referenzsequenzen; die Qualität verschlechtert sich nicht.
+- **Gate G4:** Migration von einer 2.0.1-Datenbank inkl. Restore erfolgreich.
+- **Gate G5:** Beide UIs und alle drei Trainingsprogramme bestanden End-to-End-Tests.
+- **Gate G6:** Neuinstallation und Upgrade auf unterstützten Plattformen erfolgreich.
+
+## Was ausdrücklich nicht eingeplant ist
+
+Kein automatischer Ersatz des OpenCV-Algorithmus durch ML/KI, keine GPU-Pflicht, keine Microservices, keine Ablösung einer der Oberflächen, keine Queue ohne Messbefund und kein sofortiges universelles Scheiben-Plugin-System. Die fachliche Validität der Wild-Trefferzonen und Ursachen-/Trainingsempfehlungstexte ist nicht durch Codeanalyse bewiesen und braucht eine gesonderte fachliche Freigabe.
+
+## Backlog-Prinzip für GitHub
+
+Je Epic eine GitHub-Issue-Gruppe oder ein Milestone; konkrete Maßnahmen als kleine Issues mit Evidenz, Akzeptanzkriterium, Risikoklasse und Regressionstest. Umsetzung auf `feature/*`- bzw. `fix/*`-Branches per Pull Request gegen `main`. Releases nur aus überprüften Ständen taggen. Alle hier genannten Versionsbezeichnungen außer `v2.0.1` sind zunächst Planungsnamen.
