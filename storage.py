@@ -323,3 +323,32 @@ def drill_delete(series_id):
     with db() as con:
         con.execute("DELETE FROM drill_shots WHERE series_id=?", (series_id,))
         con.execute("DELETE FROM drill_series WHERE id=?", (series_id,))
+
+
+# --- Wiederherstellung nicht gespeicherter Einheiten (siehe recovery.py) ---------------------------------------------
+# Art → (Einheitentabelle, Schusstabelle, Fremdschlüssel, Zeit-, X-, Y-Spalte)
+_KINDS = {"session": ("sessions", "hits", "session_id", "ts", "x", "y"),
+          "sim": ("sim_series", "sim_shots", "series_id", "ts", "nx", "ny"),
+          "game": ("game_series", "game_shots", "series_id", "ts", "nx", "ny"),
+          "drill": ("drill_series", "drill_shots", "series_id", "ts", "nx", "ny")}
+
+
+def unit_exists(kind, uid, started):
+    """Gibt es diese Einheit (gleiche Nummer und gleicher Startzeitpunkt)? Eine Nummer allein genügt nicht: Nach einer neuen Datenbank
+    kann sie zu einer anderen Einheit gehören."""
+    table = _KINDS[kind][0]
+    with db() as con:
+        return con.execute(f"SELECT 1 FROM {table} WHERE id=? AND started=?", (uid, started)).fetchone() is not None
+
+
+def shot_keys(kind, uid):
+    """Gespeicherte Schüsse einer Einheit als {(Zeit, x, y): Zeilennummer} – zum Vermeiden doppelter Schüsse beim erneuten Speichern."""
+    _, table, fk, ts, x, y = _KINDS[kind]
+    with db() as con:
+        return {(round(r[1], 6), None if r[2] is None else round(r[2], 5), None if r[3] is None else round(r[3], 5)): r[0]
+                for r in con.execute(f"SELECT id, {ts}, {x}, {y} FROM {table} WHERE {fk}=?", (uid,))}
+
+
+def shot_key(s):
+    """Dasselbe für einen Schuss im Speicher."""
+    return (round(s["ts"], 6), None if s.get("x") is None else round(s["x"], 5), None if s.get("y") is None else round(s["y"], 5))

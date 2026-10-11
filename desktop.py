@@ -2080,6 +2080,9 @@ class Main(QMainWindow):
         self.store_info = QLabel()                             # Speicherwarnung der Anwendung
         self.store_info.setStyleSheet(f"color:{C['acc']}")
         self.statusBar().addPermanentWidget(self.store_info)
+        self.store_btn = btn("Erneut speichern", self.store_retry)
+        self.store_btn.setVisible(False)
+        self.statusBar().addPermanentWidget(self.store_btn)
         self.api_fail = 0
         global UI_NOTIFY
         UI_NOTIFY = self.notify
@@ -2326,6 +2329,17 @@ class Main(QMainWindow):
         else:
             self.free.overlay(p, r, m, st)
 
+    def store_retry(self):
+        """Nicht gespeicherte Ergebnisse noch einmal in die Datenbank schreiben."""
+        r = POST("/api/storage/retry")
+        if r.get("error"):
+            self.notify(r["error"])
+        elif r.get("ok"):
+            self.notify("Alles gespeichert.", 5)
+        else:
+            self.notify(f"Speichern weiter nicht möglich – noch {r.get('pending', '?')} Teile offen.")
+        self.poll()
+
     def notify(self, text, seconds=10):
         """Kurze Fehlermeldung in der Statusleiste; verschwindet nach einigen Sekunden von selbst."""
         self.msg.setText("⚠ " + text)
@@ -2401,8 +2415,10 @@ class Main(QMainWindow):
             self.exp_msg.setStyleSheet(f"color:{C['acc'] if st['expo']['ok'] is False else C['dim']}")
         self.update_net(st.get("net"))
         warn = st.get("storage")
-        self.store_info.setText("⚠ Speichern fehlgeschlagen" if warn else "")
+        pend = warn.get("pending") if isinstance(warn, dict) else None
+        self.store_info.setText(("⚠ Speichern fehlgeschlagen" + (f" ({pend} offen)" if pend else "")) if warn else "")
         self.store_info.setToolTip(warn.get("error", "") if isinstance(warn, dict) else "")
+        self.store_btn.setVisible(bool(warn and pend))
         m = self.mode
         if m == "run":
             if not st["session"]:
@@ -2648,8 +2664,23 @@ class Main(QMainWindow):
         h.show()
 
     def closeEvent(self, e):
+        """Kontrolliertes Programmende: laufende Einheit beenden (als abgebrochen), Ungespeichertes sichern, Ton und Kamera freigeben."""
         self.t_poll.stop()
         self.t_video.stop()
+        try:
+            res = core.shutdown("Fenster geschlossen")
+        except Exception:  # noqa: BLE001
+            core.log.exception("Kontrolliertes Beenden fehlgeschlagen")
+            res = None
+        if res and res.get("unsaved"):
+            if res.get("file"):
+                QMessageBox.warning(self, "LaserGun", f"{res['unsaved']} Teile des Trainings konnten nicht in die Datenbank geschrieben "
+                                    f"werden. Sie wurden in der Datei {res['file']} gesichert und werden beim nächsten Start "
+                                    "übernommen.")
+            else:
+                QMessageBox.critical(self, "LaserGun", f"{res['unsaved']} Teile des Trainings konnten weder in die Datenbank noch in "
+                                     "die Wiederherstellungsdatei geschrieben werden und gehen verloren. Freien Speicherplatz und "
+                                     "Schreibrechte für den Ordner data prüfen.")
         super().closeEvent(e)
 
 
@@ -2667,7 +2698,7 @@ def main():
     w = Main(web)
     w.show()
     rc = app.exec()
-    core.cam.stop()
+    core.shutdown("Ende")                                  # nach dem Schließen des Fensters bereits erledigt; hier als Absicherung
     web.stop()
     sys.exit(rc)
 
