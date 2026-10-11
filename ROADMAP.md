@@ -2,7 +2,7 @@
 
 Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.1.0 ist abgeschlossen** (Tag `v2.1.0`, Merge-Commit `b236a75`), davor **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). Der Inhalt von 2.1.0 (Kameramodus und Bildrate) weicht von der ursprünglichen Planung ab: Die geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist **nicht** Teil von 2.1.0 und bleibt offen als nächste Version; die späteren Versionsnummern sind neu zu vergeben.
+**Status:** Version **2.2.0 ist abgeschlossen** (Tag `v2.2.0`, Merge-Commit `4f594ea`), davor **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.1.0 brachte Kameramodus und Bildrate, 2.2.0 die robustere Lasererkennung (CV-08, CV-09). Die geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben.
 
 ## Leitlinien
 
@@ -11,6 +11,25 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Vor jeder Änderung Regressionstest, eigener Branch/PR, Review, messbare Abnahme; Datenbankmigrationen mit Backup und Migrationsprüfung.
 - Hardwareabhängige Annahmen werden nicht als gemessene Tatsachen dargestellt.
 - P1-Sicherheitsmängel früh beheben; weitere Optimierung erst nach reproduzierbarer Referenz.
+
+## Status nach 2.2.0
+
+### 2.2.0 – Abgeschlossen (Robustere Lasererkennung)
+
+- ✔ **CV-08:** Gesättigte, nahezu weiße Laserpunkte werden über den lokalen Helligkeitsanstieg erkannt, wenn die Rot-Erkennung nichts findet (neu auftretender, kleiner, im Kern nahezu gesättigter Punkt; helle Flächen und globale Helligkeitswechsel zählen nicht)
+- ✔ **CV-09:** Nur punktförmige Bereiche gelten als Treffer (Größe höchstens 0,3 % der Bildfläche, relativ zur Auflösung; kompakte Form; ruhige Umgebung); ein Sprung der mittleren Bildhelligkeit um mindestens 2 Stufen (Licht an/aus) unterdrückt Treffer in diesem Bild
+- Rote Laserpunkte werden an derselben Position gemeldet wie bisher; Schwelle, Mindestgröße und Sperrzeit unverändert
+- Rückfall auf die Erkennung von 2.1.0 über `"detector": "classic"` in `settings.json`; das Protokoll nennt den Grund verworfener Kandidaten
+- 368 automatisierte Tests lokal (vorher 342; **keine CI**), darunter künstliche Bildfolgen für beide Verfahren bei 640×480, 1280×720 und 1920×1080
+- Praxis (Anwender): 10 von 10 auf Weiß bei abgedunkeltem Raum (`classic` und `robust`), Licht einschalten löst in `robust` keinen Treffer mehr aus, sehr heller Punkt (Gain 40) erkannt; zuletzt 1920×1080, Gain 5
+
+### Offene Einschränkungen nach 2.2.0
+
+- **Helle Raumbeleuchtung:** Dort wurde zuvor eine unzuverlässige Erkennung auf weißem Hintergrund beobachtet; die Ursache ist nicht abschließend nachgewiesen, ein vollständiger Treffertest bei normaler Raumbeleuchtung ist nicht dokumentiert
+- **Spiegelungen:** Eine kleine gesättigte Spiegelung (zum Beispiel Bildglas) ist von einem weißen Laserpunkt nicht zu unterscheiden und kann einen Treffer auslösen, wenn sich dabei nicht die ganze Bildhelligkeit ändert. Eine Begrenzung der Erkennung auf die Zielfläche wurde erwogen, aber nicht umgesetzt (Fehlschüsse neben der Scheibe und der Betrieb ohne Session müssten geklärt werden)
+- **Gesättigte Fläche:** Auf einer bereits weißen, gesättigten Fläche gibt es keinen Helligkeitsanstieg
+- **Bewegung:** Direkt am Rand eines bewegten Objekts kann ein Treffer unterdrückt werden; erscheint ein Gegenstand im Bild, kann in diesem Bild kein Treffer gemeldet werden
+- Das für 2.2.5 vorgesehene isolierte Reaktionstraining ist ein eigenständiges, noch nicht implementiertes Arbeitspaket und nicht Teil von 2.2.0
 
 ## Status nach 2.1.0
 
@@ -25,11 +44,11 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 - Treffererkennung, Kalibrierung, Wertung, Trainingsprogramme und die Windows-Initialisierung aus 2.0.2 unverändert
 - 342 automatisierte Tests lokal (vorher 307; **keine CI**); Praxistest durch den Anwender abgenommen. Weitere Kamera- und Betriebssystemkombinationen sind nicht vollständig getestet; nach einem Wechsel des Seitenverhältnisses ist eine neue Kalibrierung nötig
 
-### Offen nach 2.1.0
+### Offen nach 2.1.0 (Stand 2.1.0; CV-08 und CV-09 inzwischen in 2.2.0 umgesetzt)
 
 - **Belichtungsprüfung** (**CAM-02**, Belichtung und Gain): angefordert vs. tatsächlich wirksam, unter Windows weiterhin nicht nachgewiesen
-- **CV-08:** Erkennung heller (gesättigter) Laserpunkte
-- **CV-09:** Fehlauslösungen durch Bewegung im Bild
+- ✔ **CV-08:** Erkennung heller (gesättigter) Laserpunkte – in 2.2.0 umgesetzt
+- ✔ **CV-09:** Fehlauslösungen durch Bewegung im Bild – in 2.2.0 umgesetzt (Einschränkungen siehe oben)
 - **CAM-04**, **UI-03**, **UI-01** (defensive Behandlung fehlerhafter API-Antworten im Qt-Poll) und die Mess- und Testplattform (E2)
 
 ## Status nach 2.0.2
@@ -66,8 +85,8 @@ Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen
 
 - ✔ **CAM-03:** Kameraauflösung konfigurierbar machen (mehr Pixel auf der Scheibe) – in 2.1.0 umgesetzt (Auflösung wählbar, Format wird angezeigt; das Format selbst bleibt automatisch MJPG).
 - **CAM-04:** Initialisierungszeit reduzieren (Start dauert ca. 5–6 s; jeder `cap.set()`-Aufruf baut den DirectShow-Graphen neu auf).
-- **CV-08:** Gesättigte beziehungsweise nahezu weiße Laserpunkte untersuchen (bei Gain 40: Rotanstieg 26–51 gegenüber Helligkeitsanstieg 110–170).
-- **CV-09:** Fehlauslösungen durch Bewegung im Bild untersuchen.
+- ✔ **CV-08:** Gesättigte beziehungsweise nahezu weiße Laserpunkte untersuchen (bei Gain 40: Rotanstieg 26–51 gegenüber Helligkeitsanstieg 110–170) – in 2.2.0 umgesetzt.
+- ✔ **CV-09:** Fehlauslösungen durch Bewegung im Bild untersuchen – in 2.2.0 umgesetzt.
 - **UI-03:** Warnung bei zu kleiner Zielabbildung (Laserpunkt kleiner als die Mindestgröße der Erkennung).
 
 ## Vorgeschlagene Releasefolge
