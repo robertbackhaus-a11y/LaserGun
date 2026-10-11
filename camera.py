@@ -103,6 +103,10 @@ class Camera:
             return False
         return True
 
+    def set_resolution(self, width, height):
+        """Neue Wunschauflösung. Wirkt beim nächsten Öffnen der Kamera (z. B. durch switch())."""
+        self.req = (int(width), int(height), self.req[2])
+
     def switch(self, index):
         self.stop()
         self.index = int(index)

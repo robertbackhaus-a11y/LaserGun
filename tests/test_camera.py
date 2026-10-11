@@ -42,7 +42,7 @@ def wait_for(pred, timeout=3.0, step=0.005):
 class World:
     """Gemeinsamer Zustand aller Mock-Kameras eines Tests (Zählung, Konkurrenz, Skript)."""
 
-    def __init__(self, opens=True, reads=None, release_raises=False, dshow="order", get_raises=None):
+    def __init__(self, opens=True, reads=None, release_raises=False, dshow="order", get_raises=None, coerce=None):
         self.opens = opens                     # bool oder Funktion (Instanznummer) -> bool
         self.reads = reads                     # Funktion (Instanz, Lesenummer) -> (ok, frame) oder wirft
         self.release_raises = release_raises   # release() wirft nach dem Freigeben einen Fehler
@@ -52,6 +52,7 @@ class World:
         #   "always" – MJPG, sobald es gesetzt wurde      "never" – nie MJPG (nur YUY2)
         self.dshow = dshow
         self.get_raises = get_raises           # Funktion (Instanznummer) -> bool: get() wirft
+        self.coerce = coerce or {}             # angeforderte Größe -> tatsächlich gelieferte Größe (Treiber ersetzt den Modus)
         self.instances = []
         self.open_now = 0
         self.max_open = 0
@@ -89,12 +90,17 @@ class World:
                 if prop == camera.cv2.CAP_PROP_FOURCC:
                     return MJPG if self._mjpg() else YUY2
                 if prop == camera.cv2.CAP_PROP_FRAME_WIDTH:
-                    return last.get(prop, 640)
+                    return self.size_now()[0]
                 if prop == camera.cv2.CAP_PROP_FRAME_HEIGHT:
-                    return last.get(prop, 480)
+                    return self.size_now()[1]
                 if prop == camera.cv2.CAP_PROP_FPS:
                     return last.get(prop, 0)
                 return 0
+
+            def size_now(self):
+                last = {p: v for p, v in self.calls}
+                size = (last.get(camera.cv2.CAP_PROP_FRAME_WIDTH, 640), last.get(camera.cv2.CAP_PROP_FRAME_HEIGHT, 480))
+                return world.coerce.get(size, size)
 
             def _mjpg(self):
                 props = [p for p, _ in self.calls]
@@ -127,8 +133,8 @@ class World:
 
 
 class CameraCase(unittest.TestCase):
-    def make(self, world, **kw):
-        cam = camera.Camera(0, width=W, height=H, **kw)
+    def make(self, world, size=(W, H), **kw):
+        cam = camera.Camera(0, width=size[0], height=size[1], **kw)
         cam.warmup_timeout = 1.0
         cam.open_retry = (0.02, 0.05)
         cam.crash_backoff = (0.05, 0.2)
@@ -585,6 +591,112 @@ class MeasuredRate(CameraCase):
         st = cam.status()
         self.assertEqual((st["index"], st["format"]), (1, "YUY2"))
         self.assertIn("Kein MJPG", st["note"])
+
+
+class Resolution(CameraCase):
+    """Wählbare Auflösung: gewünschte, abweichend gelieferte und nicht unterstützte Größen (Mock-Kamera)."""
+
+    @staticmethod
+    def frames(inst, n):
+        w, h = inst.size_now()
+        return True, np.zeros((h, w, 3), np.uint8)
+
+    def windows(self):
+        p = mock.patch.object(camera.sys, "platform", "win32")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def settle(self, cam):
+        cam.start()
+        self.assertTrue(wait_for(lambda: cam.ok and cam.mode is not None and cam.status()["format"], timeout=4))
+
+    def test_requested_resolution_is_negotiated_and_reported(self):
+        self.windows()
+        for size in ((640, 480), (1280, 720), (1920, 1080)):
+            world = World(reads=self.frames)
+            cam = self.make(world, size=size)
+            self.settle(cam)
+            st = cam.status()
+            self.assertEqual((st["w"], st["h"], st["format"]), (size[0], size[1], "MJPG"), size)
+            self.assertEqual({k: cam.mode[k] for k in ("ok", "fourcc", "w", "h")},
+                             {"ok": True, "fourcc": "MJPG", "w": size[0], "h": size[1]}, size)
+            self.assertEqual(st["note"], "", size)
+            calls = dict(world.instances[0].calls)
+            self.assertEqual((calls[P.CAP_PROP_FRAME_WIDTH], calls[P.CAP_PROP_FRAME_HEIGHT]), size)
+            cam.stop()
+
+    def test_delivered_resolution_differs_from_the_requested_one(self):
+        self.windows()
+        world = World(reads=self.frames, coerce={(1920, 1080): (1280, 720)})        # Treiber ersetzt 1080p durch 720p
+        cam = self.make(world, size=(1920, 1080))
+        with self.assertLogs("lasergun.cam", "WARNING") as logs:
+            self.settle(cam)
+        st = cam.status()
+        self.assertEqual((st["w"], st["h"]), (1280, 720))                           # tatsächlich gelieferte Größe
+        self.assertEqual((cam.mode["w"], cam.mode["h"]), (1280, 720))
+        self.assertTrue(cam.ok)
+        self.assertEqual(st["note"], "Angefordert 1920×1080, die Kamera liefert 1280×720.")
+        self.assertIn("liefert 1280x720 statt der angeforderten 1920x1080", "\n".join(logs.output))
+        self.assertEqual(len(world.instances), 1)                                   # MJPG erreicht, kein Ersatzversuch
+
+    def test_unsupported_resolution_and_no_mjpg_still_runs(self):
+        self.windows()
+        world = World(reads=self.frames, dshow="never", coerce={(1920, 1080): (640, 480)})
+        cam = self.make(world, size=(1920, 1080))
+        with self.assertLogs("lasergun.cam", "WARNING"), mock.patch("builtins.print"):
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.ok and len(world.instances) >= 2 and cam.status()["w"] == 640, timeout=4))
+        st = cam.status()
+        self.assertEqual((st["w"], st["h"], st["format"]), (640, 480, "YUY2"))     # Kamera wird nicht ausgeschlossen
+        self.assertIn("Angefordert 1920×1080, die Kamera liefert 640×480.", st["note"])
+        self.assertIn("Kein MJPG (YUY2)", st["note"])
+        self.assertEqual(len(world.instances), 2)                                   # genau ein Ersatzversuch
+        self.assertEqual(world.max_open, 1)
+
+    def test_set_resolution_applies_after_switch(self):
+        self.windows()
+        world = World(reads=self.frames)
+        cam = self.make(world, size=(1280, 720))
+        self.settle(cam)
+        cam.set_resolution(640, 480)
+        self.assertEqual(cam.req, (640, 480, 30))
+        cam.switch(0)
+        self.assertTrue(wait_for(lambda: cam.ok and cam.status()["w"] == 640 and len(world.instances) >= 2, timeout=4))
+        calls = dict(world.instances[-1].calls)
+        self.assertEqual((calls[P.CAP_PROP_FRAME_WIDTH], calls[P.CAP_PROP_FRAME_HEIGHT]), (640, 480))
+        self.assertEqual(cam.status()["note"], "")                                  # gewünscht = geliefert
+        self.assertTrue(world.instances[0].released)
+
+    def test_reconnect_keeps_the_requested_resolution(self):
+        self.windows()
+
+        def reads(inst, n):
+            if inst.n == 0 and n > 12:
+                return False, None
+            return self.frames(inst, n)
+        world = World(reads=reads)
+        cam = self.make(world, size=(640, 480))
+        cam.stall_s = 0.1
+        cam.start()
+        with self.assertLogs("lasergun.cam", "WARNING"):
+            self.assertTrue(wait_for(lambda: cam.reconnects >= 1 and cam.ok and len(world.instances) >= 2, timeout=5))
+        for inst in world.instances[:2]:
+            calls = dict(inst.calls)
+            self.assertEqual((calls[P.CAP_PROP_FRAME_WIDTH], calls[P.CAP_PROP_FRAME_HEIGHT]), (640, 480))
+        self.assertEqual((cam.status()["w"], cam.status()["h"], cam.status()["format"]), (640, 480, "MJPG"))
+
+    def test_other_platforms_request_the_chosen_size_too(self):
+        for platform in ("linux", "darwin"):
+            world = World(reads=self.frames)
+            cam = self.make(world, size=(640, 480))
+            p = mock.patch.object(camera.sys, "platform", platform)
+            p.start()
+            self.addCleanup(p.stop)
+            cam.start()
+            self.assertTrue(wait_for(lambda: cam.ok and cam.status()["w"] == 640), platform)
+            calls = dict(world.instances[0].calls)
+            self.assertEqual((calls[P.CAP_PROP_FRAME_WIDTH], calls[P.CAP_PROP_FRAME_HEIGHT]), (640, 480), platform)
+            cam.stop()
 
 
 class StopTimeout(CameraCase):
