@@ -845,7 +845,7 @@ def pub(h):
 # --- Seiten ----------------------------------------------------------------
 @app.get("/")
 def index():
-    return render_template("index.html", sim_cfg=circles.config(), game_cfg=wild.config())
+    return render_template("index.html", sim_cfg=circles.config(), game_cfg=wild.config(), cam_res=CAMERA_RESOLUTIONS)
 
 
 @app.get("/history")

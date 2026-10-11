@@ -154,6 +154,50 @@ class QtFlows(ApiCase):
         w.snd.setChecked(False)
         w.sound_test()
 
+    def test_resolution_choice_and_camera_status(self):
+        w = self.w
+        self.assertEqual([w.cam_res.itemText(i) for i in range(w.cam_res.count())], ["640×480", "1280×720", "1920×1080"])
+        self.assertEqual(w.cam_res.currentData(), "1280x720")                       # Standard ohne gespeicherten Eintrag
+        self.assertEqual(w.cam_body()["width"], 1280)
+        w.cam_res.setCurrentIndex(0)
+        with mock.patch.object(app.cam, "switch") as sw, mock.patch.object(app.cam, "set_resolution") as sr:
+            w.cam_choose()
+        sr.assert_called_once_with(640, 480)
+        sw.assert_called_once()
+        self.assertEqual((app.settings["camera_width"], app.settings["camera_height"]), (640, 480))
+        self.assertIn("neu markieren", w.cam_note.text())
+        # gespeicherte Auflösung wird in der Auswahl wiederhergestellt
+        app.settings["camera_width"], app.settings["camera_height"] = 1920, 1080
+        w.load_settings(self.state())
+        self.assertEqual(w.cam_res.currentData(), "1920x1080")
+
+    def test_resolution_change_during_series_is_reset_and_explained(self):
+        w = self.w
+        body = {"corners": scale_corners(), "real": 5, "sim": 25, "stage": 0, "n": 5}
+        self.assertEqual(self.jpost("/api/sim/start", body)[0], 200)
+        w.poll()
+        w.cam_res.setCurrentIndex(0)
+        with mock.patch.object(app.cam, "switch") as sw:
+            w.cam_choose()
+        sw.assert_not_called()
+        self.assertEqual(w.cam_res.currentData(), "1280x720")
+        self.assertIn("laufenden", w.cam_note.text())
+
+    def test_status_bar_shows_format_and_hint(self):
+        w = self.w
+        st = self.state()
+        st["camera"].update(ok=True, w=1280, h=720, fps=7.5, format="MJPG", index=0, device="",
+                            note="Nur 7.5 fps – die Treffererkennung kann dadurch beeinträchtigt sein.")
+        with mock.patch.object(desktop, "GET", lambda path: st):
+            w.poll()
+        self.assertIn("1280×720 · MJPG · 7.5 fps", w.cam_info.text())
+        self.assertIn("Treffererkennung", w.cam_note.text())
+        st["camera"].update(fps=30.0, format="", note="")
+        with mock.patch.object(desktop, "GET", lambda path: st):
+            w.poll()
+        self.assertNotIn("MJPG", w.cam_info.text())
+        self.assertEqual(w.cam_note.text(), "")
+
     def test_network_requests(self):
         w = self.w
         w.net_pw.setText("abcd")

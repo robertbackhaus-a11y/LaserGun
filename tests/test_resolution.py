@@ -93,5 +93,16 @@ class Route(ApiCase):
         self.assertEqual(self.pick({"index": 0, "width": 1280, "height": 720})[0], 200)
 
 
+class WebPage(ApiCase):
+    def test_start_page_offers_the_resolutions_in_the_camera_card(self):
+        html = self.c.get("/").get_data(as_text=True)
+        self.assertIn('id="camRes"', html)
+        for w, h in app.CAMERA_RESOLUTIONS:
+            self.assertIn(f'<option value="{w}x{h}">{w}×{h}</option>', html)
+        self.assertIn('id="camNote"', html)
+        self.assertIn("width: w, height: h", html)                       # Auswahl geht mit /api/camera an den Server
+        self.assertIn("c.format", html)                                  # Statusanzeige zeigt das Format
+
+
 if __name__ == "__main__":
     unittest.main()
