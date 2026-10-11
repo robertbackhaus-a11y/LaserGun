@@ -36,6 +36,8 @@ Entwicklerstart ohne Installation: `python3 run.py` (Desktop) bzw. `python3 run.
 
 Rechts unter „Kamera" den Index wählen (wird gespeichert). Laptops mit eingebauter Kamera: externe Webcam meist **Index 1**.
 
+Darunter lässt sich die **Auflösung** wählen (640×480, 1280×720 Standard, 1920×1080). Die Statusleiste zeigt die tatsächliche Auflösung, das Format (MJPG/YUY2) und die gemessene Bildrate; unter 10 Bildern pro Sekunde weist sie darauf hin, dass Treffer übersehen werden können. Meist hilft ein anderer USB-Port (möglichst USB 3, kein Hub) oder eine kleinere Auflösung.
+
 ## Belichtung – der kritische Punkt
 
 Der Laserimpuls ist ~1 ms kurz. Zuverlässig erkannt wird er nur bei **fixer Belichtung ~40 ms** und abgedunkeltem Raum.

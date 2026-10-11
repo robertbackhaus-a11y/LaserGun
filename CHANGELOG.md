@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 – 2026-10-11
+Kameramodus und Bildrate. Belichtung, Gain, Schwelle, Mindestgröße, Sperrzeit, Erkennung, Trainingsprogramme, Scheiben, Kalibrierung, Wertung und Datenbankformat sind unverändert.
+- **Kameraauflösung wählbar:** In der vorhandenen Kamera-Karte (Desktop und Weboberfläche) gibt es die Auswahl 640×480, 1280×720 (Standard) und 1920×1080. Sie wird in `data/settings.json` gespeichert (`camera_width`, `camera_height`) und beim Start wiederhergestellt; Installationen ohne Eintrag bleiben bei 1280×720. Liefert die Kamera die gewünschte Auflösung nicht, übernimmt LaserGun den tatsächlichen Modus und zeigt ihn mit Hinweis an. Ändern lässt sich die Auflösung nicht während einer laufenden Session oder Serie. Bei anderem Seitenverhältnis müssen Ziele und Eckmarken neu markiert werden
+- **Statusanzeige:** Zeigt tatsächliche Auflösung, Format (MJPG/YUY2) und die gemessene Bildrate. Die Rate stammt aus den Zeitpunkten tatsächlich gelesener Frames (gleitendes Fenster), nicht aus der Treibereigenschaft `CAP_PROP_FPS`, und wird nach Kamerawechsel und Neuverbindung neu bestimmt. Unter 10 fps erscheint der Hinweis, dass die Treffererkennung beeinträchtigt sein kann; ebenso bei fehlendem MJPG und bei abweichend gelieferter Auflösung. Es wird nichts automatisch verstellt. Das Format steht auch unter Linux und macOS zur Verfügung (nur gelesen, Initialisierung dort unverändert). `/diag` und Protokoll zeigen den Modus wie bisher
+- **Tests:** 342 Tests (vorher 307), darunter Mock-Kamera-Tests für Aushandeln, abweichende Auflösung, Rückfall ohne MJPG, Bildrate aus Frame-Zeitpunkten, Kamerawechsel und Wiederverbindung
+
 ## 2.0.2 – 2026-10-11
 Technische Absicherung. Trainingsprogramme, Scheiben, Wertung, Erkennung, Datenbankformat und API-Antworten gültiger Anfragen sind unverändert.
 - **Sicherheit:** Schreibende Browser-Anfragen werden nur noch vom eigenen Ursprung angenommen (Host- und Origin-Prüfung, `application/json`, strikt geparstes JSON ohne NaN/Infinity, Größenlimit). Das schützt vor fremden Webseiten im Browser und vor DNS-Rebinding. Weitere DNS-Namen für den LAN-Betrieb über die Umgebungsvariable `LASERGUN_ALLOWED_HOSTS`. Qt-Oberfläche, Zuschauer/Fernbedienung und Passwortlogik bleiben unverändert
