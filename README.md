@@ -1,4 +1,4 @@
-# LaserGun 2.4 – Dry-Fire-Lasertrainer (macOS · Windows · Linux)
+# LaserGun 2.5 – Dry-Fire-Lasertrainer (macOS · Windows · Linux)
 
 Webcam (z. B. Hama C-400) + rote Laserpatrone → Treffererkennung, Wertung, Verlauf. LaserGun erkennt den Laserpunkt im Kamerabild, ordnet ihn einem Ziel zu und wertet das Training aus. Es gibt vier Trainingsmodi.
 
@@ -174,13 +174,39 @@ Ohne laufende Session werden Schüsse als **Testtreffer** angezeigt.
 - Keine Erkennung → Schwelle runter. Fehlauslösungen → Schwelle hoch / Min. Punktgröße hoch.
 - Sperrzeit verhindert Doppelzählung eines Impulses.
 
-### Erkennungsart: `robust` und `classic`
+### Erkennungsart: `robust`, `classic` und `experimental`
 
-Die Treffererkennung sucht neu auftauchendes Rot im Kamerabild. Seit 2.2 gibt es zwei Arten, eingestellt in `data/settings.json` (Schlüssel `"detector"`, LaserGun vorher beenden):
+Die Treffererkennung sucht neu auftauchendes Rot im Kamerabild. Es gibt drei Arten. Im Programmfenster wählst du sie in der Karte *Empfindlichkeit* (wirkt sofort); in der Browser-Oberfläche und für Skripte gilt der Schlüssel `"detector"` in `data/settings.json` bzw. `POST /api/settings`:
 - **`robust`** (Standard): Nur punktförmige Bereiche zählen als Treffer (Größe höchstens 0,3 % der Bildfläche, kompakte Form, ruhige Umgebung). Bewegte Gegenstände und plötzliche Licht- oder Farbwechsel (zum Beispiel Licht an) lösen keinen Treffer aus, ein Sprung der mittleren Bildhelligkeit unterdrückt Treffer in diesem Bild. Ein im Kamerabild nahezu weiß erscheinender (gesättigter) Laserpunkt wird zusätzlich über den lokalen Helligkeitsanstieg erkannt.
 - **`classic`**: die Erkennung aus 2.1.0 (größter roter Bereich, keine Größen- und Formprüfung). Als Rückfall, wenn `robust` bei dir etwas übersieht.
 
 Grenzen von `robust`: eine kleine, gesättigte Spiegelung (zum Beispiel Bildglas) ist von einem weißen Laserpunkt nicht zu unterscheiden; auf einer bereits weißen, gesättigten Fläche gibt es keinen Helligkeitsanstieg; erscheint ein Gegenstand im Bild, kann in diesem Bild kein Treffer gemeldet werden. Verwirft die Erkennung einen Kandidaten, steht der Grund im Protokoll (`data/lasergun.log`, Seite *Diagnose*).
+
+#### `experimental` – Tageslicht-Erkennung (neu in 2.5.0, Versuchsstand)
+
+Für helle bis weiße Scheiben bei normaler Raumbeleuchtung, nur mit der gewöhnlichen Webcam (keine Filter, keine Spezialkamera). Sie ist **nicht** voreingestellt und muss ausdrücklich gewählt werden; `robust` bleibt Standard, `classic` und `robust` sind gegenüber 2.4.0 unverändert (per Test belegt: identische Treffer auf denselben Bildfolgen). Das Verfahren:
+- **Hintergrundmodell pro Pixel:** gleitender Mittelwert mit eigenem Rauschwert je Pixel; an Stellen mit Kandidaten lernt er langsamer. Ein Treffer wird sofort in den Hintergrund aufgenommen, damit er nicht erneut auslöst.
+- **Dynamische Schwelle** je Bild aus Einstellung und Rauschen; Belichtungsausgleich über das Verhältnis der Bildhelligkeit zum Hintergrund, damit sich langsam regelnde Autobelichtung nicht als Treffer zeigt.
+- **Drei Kandidatenwege:** Helligkeitsanstieg, Rötung (nicht an dunkleren Stellen) und „neu gesättigt“ (Pixel, die vorher nicht weiß waren). Gesättigte weiße Punkte mit Hof oder mit Loch im Kern werden als Gruppe erfasst.
+- **Clusterprüfung:** Größe, Rundheit/Streckung, Dichte, Zusammenhang und ruhige Umgebung.
+- **Unterdrückung** großflächiger Änderungen (Bewegung, Licht an) und von Kandidaten am Rand großer Änderungen.
+- **Überbelichtungsdiagnose:** Ist ein größerer Teil (ab 20 %) des Zielbereichs (ohne Zielbereich: des ganzen Bildes) nahezu weiß (alle Farbkanäle ≥ 245), meldet die Kamera-Statusanzeige, dass dort ein weißer Laserpunkt nicht mehr sichtbar ist, und empfiehlt, die Belichtung zu senken oder die Scheibe weniger hell auszuleuchten. Nur für diese Erkennungsart.
+
+**Grenzen von `experimental`:** Auf einer vollständig weißen (255) Fläche ist ein Laserpunkt im Bild nicht vorhanden und damit nicht erkennbar; das ist eine Grenze der Kamera, nicht des Verfahrens. Eine kleine helle Spiegelung, die ohne Lichtwechsel plötzlich auftaucht, ist von einem Laserpunkt nicht zu unterscheiden (ein Treffer beim Auftauchen, danach nicht mehr). Erscheint ein großer Gegenstand, werden Kandidaten an seinem Rand verworfen. Die Auswertung kostet mehr Rechenzeit als `robust` (siehe unten). Es ist ein Versuchsstand: belegt sind synthetische Szenen (siehe „Erkennung vergleichen“) und zwei reale Webcam-Aufnahmen aus dem Praxistest – `schuss-weiss-05` 10 von 10 Treffern und `schuss-hell-01` nach einer Korrektur 4 statt 115 Fehlauslöser in 30 s. Eine allgemeine Überlegenheit gegenüber `robust` ist damit nicht belegt; `robust` bleibt der Standard.
+
+#### Erkennung vergleichen: Aufnahme und Wiedergabe (`framelab.py`)
+
+Ein kleines Diagnosewerkzeug zeichnet unveränderte Kamerabilder auf (verlustfreie PNG-Dateien, monotone Zeitstempel, tatsächliche Kameraeinstellungen in `meta.json`) und spielt sie mit allen drei Erkennungsarten wieder ab. LaserGun vorher beenden (die Kamera kann nur ein Programm nutzen):
+
+```
+python framelab.py record --seconds 20 --out C:	ools\LaserGun_recordings\wand-hell --note "weiße Scheibe, Deckenlicht" --shots 5
+python framelab.py replay C:	ools\LaserGun_recordings\wand-hell
+python framelab.py compare C:	ools\LaserGun_recordings\wand-hell C:	ools\LaserGun_recordings\wand-dunkel --modes robust experimental
+```
+
+Optional liegt in der Aufnahme eine `truth.json` mit den bekannten Laserpulsen (`{"shots": [{"frame": 120, "x": 0.5, "y": 0.4}], "tolerance_frames": 2}`); dann zeigt die Tabelle Erkennungsquote, verpasste Treffer, Fehlauslösungen je Minute, Positionsabweichung, Verarbeitungszeit je Bild und den Anteil weißer Pixel. Ohne `truth.json` nur die Anzahl Treffer. Grenze: Ein aufgezeichnetes Bild enthält nur, was der Sensor erfasst hat; ein ganz verpasster Puls lässt sich nicht rekonstruieren. Aufnahmen sind groß und gehören nicht ins Git. Die Tests enthalten **synthetische** Szenen (`tests/scenes.py`); sie prüfen, dass die Erkennungsarten in einem vereinfachten Modell das Richtige tun, und ersetzen keine echten Aufnahmen.
+
+Rechenzeit (synthetische Bilder, Entwicklungsrechner, Richtwerte): `experimental` etwa 7–10 ms je Bild bei 640×480 bis 1920×1080 (Verkleinerung ab 640 Breite), `robust` 0,4 bis 6,5 ms. Bei 30 fps stehen 33 ms zur Verfügung.
 
 ## Zugriff von anderen Rechnern
 

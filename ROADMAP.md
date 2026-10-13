@@ -1,8 +1,8 @@
 # LaserGun – Entwicklungsroadmap ab 2.0.1
 
-Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
+Stand: 13.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben. Als Nächstes ist **2.5.0 (Experimentelle Tageslicht-Erkennung)** geplant, noch nicht begonnen (siehe „Geplant: 2.5.0“).
+**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben. **2.5.0 (Experimentelle Tageslicht-Erkennung)** hat die Praxisabnahme bestanden (646 Tests; reale Aufnahmen `schuss-weiss-05` und `schuss-hell-01`) und wird mit dem Merge von PR #7 als Tag `v2.5.0` freigegeben (siehe „Geplant: 2.5.0“).
 
 ## Leitlinien
 
@@ -14,7 +14,7 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 
 ## Geplant: 2.5.0 – Experimentelle Tageslicht-Erkennung
 
-**Stand: geplant, noch nicht begonnen.** Nichts davon ist implementiert; es wird keine bestimmte Erkennungsquote zugesagt, solange sie nicht gemessen wurde.
+**Stand: Praxisabnahme bestanden, Freigabe steht an (PR #7 gegen `main`, danach Tag `v2.5.0`).** CV-10, CV-11 und CV-12 sind umgesetzt und mit synthetischen Szenen getestet; die Praxisabnahme ist mit zwei echten Webcam-Aufnahmen abgeschlossen: `schuss-weiss-05` 10 von 10 Treffern, `schuss-hell-01` nach einer Korrektur 4 statt 115 Fehlauslöser in 30 s. Eine allgemeine Überlegenheit gegenüber `robust` ist damit nicht belegt und wird nicht behauptet; für `experimental` gilt weiterhin: keine zugesagte Erkennungsquote ohne Messung.
 
 **Ziel:** Zuverlässigere Erkennung von Laserimpulsen auf hellen, insbesondere weißen Zielscheiben bei normaler Raumbeleuchtung. LaserGun muss weiterhin mit handelsüblichen USB-Webcams und integrierten Laptop-Kameras funktionieren. Es werden **keine Spezialkameras, optischen Filter oder zusätzliche Sensorik** vorausgesetzt. Die Kamera liefert das Bild, das sie liefert (auch mit eigener Belichtungs- und Weißabgleichsregelung); LaserGun setzt nicht voraus, dass sich Belichtung oder Gain tatsächlich einstellen lassen.
 
@@ -31,6 +31,8 @@ Ein dritter Erkennungsmodus `experimental` (Wert des Schlüssels `detector`), zu
 
 Die technischen Ansätze von ShootOFF dienen als Referenz; der Detektor wird eigenständig implementiert, es wird kein fremder Quellcode übernommen.
 
+**Erreichter Stand (2.5.0):** Umgesetzt in `daylight.py`, auswählbar im Programmfenster und über `detector`. Abgenommen als **optionaler, experimenteller Detektor**, nicht als Ersatz für `robust`. Praxisergebnisse (zwei reale Webcam-Aufnahmen, keine Erkennungsquote und kein allgemeiner Nachweis): `schuss-weiss-05` 10 von 10 Treffern; `schuss-hell-01` nach einer Korrektur 4 statt 115 Fehlauslöser in 30 s. **Einschränkungen:** Bei vollständig gesättigter Zielfläche ist keine verlässliche Lasererkennung möglich (Grenze der Kamera, dafür gibt es die Überbelichtungsdiagnose); restliche Fehlauslöser sind nicht ausgeschlossen; höhere Rechenzeit als `robust`.
+
 ### CV-11 – Reproduzierbare Erkennungstests
 
 Eine einfache Diagnose- und Testmöglichkeit zur Aufzeichnung und Wiedergabe **unveränderter** Kameraframes einschließlich monotoner Zeitstempel und der tatsächlich verwendeten Kameraeinstellungen. Sie soll einen reproduzierbaren Vergleich von `classic`, `robust` und `experimental` ermöglichen. Zu erfassen sind:
@@ -42,6 +44,8 @@ Eine einfache Diagnose- und Testmöglichkeit zur Aufzeichnung und Wiedergabe **u
 - Anteil überbelichteter Pixel im Zielbereich
 
 Testbedingungen: normale Raumbeleuchtung, heller und dunkler Hintergrund, unterschiedliche Webcam-Auflösungen sowie typische Störungen durch Bewegungen und Beleuchtungsänderungen. **Grenze:** Ein aufgezeichneter Frame enthält nur, was der Kamerasensor tatsächlich erfasst hat; vollständig verpasste Laserpulse lassen sich durch Replay nicht rekonstruieren.
+
+**Erreichter Stand (2.5.0):** Umgesetzt in `framelab.py` (Aufnahme mit `--delay`, `--settle`, `--beep`; verlustfreie PNG-Frames mit Zeitstempeln und Kameraeinstellungen; Wiedergabe und Vergleich aller drei Erkennungsarten). Die Vergleichstests mit synthetischen Szenen (`tests/scenes.py`) und die gegen 2.4.0 eingefrorenen Ergebnisse von `classic` und `robust` sind Teil der 646 Tests. Reale Aufnahmen liegen lokal und nicht im Git; die Messungen daraus sind auf die zwei genannten Aufnahmen beschränkt. CI (OPS-00), Entkopplung (CV-01) und Instrumentierung (CV-04) bleiben offen.
 *Bezug zum Backlog:* CV-11 setzt den Kern von CV-02 (Aufzeichnung/Replay) und CV-03 (Metriken) um. Die übrige Mess- und Testplattform (CV-01 Entkopplung, CV-04 Instrumentierung, OPS-00 CI) bleibt offen.
 
 ### CV-12 – Vergleich und Freigabeentscheidung
@@ -49,6 +53,8 @@ Testbedingungen: normale Raumbeleuchtung, heller und dunkler Hintergrund, unters
 - `classic` und `robust` bleiben funktional unverändert; `robust` bleibt der voreingestellte Detektor, `experimental` muss ausdrücklich ausgewählt werden
 - Der Standard wird nicht allein aufgrund synthetischer Tests umgestellt. Voraussetzung sind nachvollziehbare Vergleiche mit echten Webcam-Aufnahmen und ein Praxistest bei normaler Raumbeleuchtung
 - Es wird keine allgemeine Verbesserung und keine bestimmte Erkennungsquote versprochen, solange sie nicht gemessen wurde
+
+**Erreichter Stand (2.5.0):** `robust` bleibt unverändert der Standard, `classic` und `robust` sind funktional unverändert, `experimental` muss ausdrücklich gewählt werden. Der Standard wurde nicht umgestellt. Die Praxisabnahme stützt sich auf zwei reale Aufnahmen und belegt keine Überlegenheit gegenüber `robust`; Angaben zu Kamera, Auflösung und weiteren Referenzwerten dieser Aufnahmen sind hier nicht dokumentiert.
 
 ### Nicht Bestandteil von 2.5.0
 
@@ -228,7 +234,7 @@ Die unter Windows tatsächlich wirksame Belichtungszeit ist **nicht nachgewiesen
 | **2.2.0** | Erkennungsgenauigkeit | Blob-Score/Größen- und Formfilter vergleichen, Pixelkoordinaten-Offset prüfen, Schutzfenster bei Belichtungswechsel, Pulssignatur und Kamera-Rückprüfung untersuchen; Optimierungen selektiv übernehmen | messbarer Qualitätsgewinn ohne nachteiligen Recall; Referenzdaten für mehrere Bedingungen |
 | **2.3.0** | Architektur und Daten | Zustandsklasse, vereinheitlichte serverseitige Aggregation, Qt-Fehlerpfade/Blockaden, `PRAGMA user_version`, additive Migrationen, Kalibrier-/Geometrie-/App-Version und Erkennungsparameter je Einheit persistieren | Bestehende DB migriert ohne Datenverlust, Sim/Game-Auswertung historisch reproduzierbar, Qt/Web gleichwertig |
 | **2.4.0** | Erweiterbarkeit und Funktionen | Entscheidung Datenquelle `scheiben/` vs. `game.py`, versionierte Scheibendefinition, Zonenzuordnung und Punkte flexibler, Session-Export/Detailauswertung, neue Scheibentypen nach fachlicher Freigabe | alte Übungs-IDs und Ergebnisse gültig, neue Definition mit Regressionstest, vollständige Darstellung in beiden UIs |
-| **2.5.0** (geplant, nicht begonnen) | Experimentelle Tageslicht-Erkennung | CV-10 Detektor `experimental`, CV-11 Aufzeichnung/Wiedergabe von Kameraframes und Vergleichstests, CV-12 Vergleich und Freigabeentscheidung; nur normale Webcams, keine Spezialhardware | Abnahmekriterien siehe „Geplant: 2.5.0“; `robust` bleibt Standard |
+| **2.5.0** ✔ abgenommen (PR #7, Tag `v2.5.0`) | Experimentelle Tageslicht-Erkennung | CV-10 Detektor `experimental`, CV-11 Aufzeichnung/Wiedergabe von Kameraframes und Vergleichstests, CV-12 Vergleich und Freigabeentscheidung; nur normale Webcams, keine Spezialhardware | Erreicht: 646 Tests lokal bestanden, Praxisabnahme mit zwei realen Aufnahmen als optionaler experimenteller Detektor; keine Überlegenheit gegenüber `robust` belegt, `robust` bleibt Standard |
 | **3.0.0** | Belastbare Produktfreigabe | reproduzierbare Dependencies, Installer/Update/Uninstall-Tests Windows/macOS/Linux, Backup/Restore, Dokumentation, CI, Hardware-Testmatrix und Freigabekriterien | sauberer Greenfield-Rollout, Upgrade von 2.0.1, Restore und reale Hardwaretests nachgewiesen |
 
 ## Epic-Backlog und Reihenfolge

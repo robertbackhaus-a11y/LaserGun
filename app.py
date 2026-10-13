@@ -334,6 +334,14 @@ _recovery_t = 0.0       # Zeitpunkt der letzten Wiederherstellungsdatei (Drossel
 def _mark_epoch():
     global _epoch_t
     _epoch_t = time.monotonic()
+    _update_region()
+
+
+def _update_region():
+    """Zielbereich der laufenden Einheit an die Erkennung geben (Überbelichtungsdiagnose im Modus experimental)."""
+    unit = sim or gm or session
+    area = unit.get("area") if unit else (dr["engine"].area if dr else None)
+    cam.detector.set_region(area)
 
 
 def _area_of_points(*point_lists):
@@ -1505,6 +1513,10 @@ def api_settings():
     b = json_body()
     values = {key: max(lo, min(hi, int(_num(b[key], key))))
               for key, lo, hi in (("threshold", 5, 255), ("min_area", 1, 500), ("cooldown_ms", 50, 2000)) if key in b}
+    if "detector" in b:
+        if b["detector"] not in DETECTORS:
+            raise ApiError(400, "detector: " + ", ".join(DETECTORS) + " erwartet.")
+        values["detector"] = b["detector"]
     if "area_frame_show" in b:
         values["area_frame_show"] = _bool(b["area_frame_show"], "area_frame_show")
     if "area_frame_color" in b:
@@ -1522,6 +1534,8 @@ def api_settings():
         values["area_frame_width"] = round(max(FRAME_WIDTH[0], min(FRAME_WIDTH[1], _num(b["area_frame_width"], "area_frame_width"))), 1)
     settings.update(values)
     apply_detection()
+    if "detector" in values and cam.detector.mode != values["detector"]:
+        cam.set_detector(values["detector"])
     if not save_settings():
         return _save_failed()
     return jsonify(ok=True, settings=settings_public())
