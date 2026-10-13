@@ -1,8 +1,8 @@
 # LaserGun – Entwicklungsroadmap ab 2.0.1
 
-Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
+Stand: 13.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `lasergun_phase3(1).md`, `lasergun_phase4.md` und `lasergun_phase5.md`. Es sind statische Codeanalysen; Hardware- und Lastmessungen fehlen. Die hochgeladene Phase 5 ist der **Architekturreview**; der eigenständige Qualitäts- und Sicherheitsreview steht noch aus. Versionsnummern ab 2.1.0 sind Planungsvorschläge.
 
-**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben. **2.5.0 (Experimentelle Tageslicht-Erkennung)** ist implementiert und wartet auf die Praxisabnahme (siehe „Geplant: 2.5.0“).
+**Status:** Version **2.4.0 ist abgeschlossen** (Tag `v2.4.0`, Merge-Commit `6a75634`), davor **2.3.0** (Tag `v2.3.0`, Merge-Commit `2e40c11`), **2.2.5** (Tag `v2.2.5`, Merge-Commit `746c170`), **2.2.0** (Tag `v2.2.0`, Merge-Commit `4f594ea`), **2.1.0** (Tag `v2.1.0`, Merge-Commit `b236a75`) und **2.0.2** (Tag `v2.0.2`, Merge-Commit `a739fae`). 2.4.0 schloss die Lücken beim Programmende und bei Speicherfehlern. Die ursprünglich geplante Mess- und Testplattform (Aufzeichnung, Replay, CI) ist weiterhin **nicht** umgesetzt und bleibt offen; die späteren Versionsnummern sind neu zu vergeben. **2.5.0 (Experimentelle Tageslicht-Erkennung)** hat die Praxisabnahme bestanden (646 Tests; reale Aufnahmen `schuss-weiss-05` und `schuss-hell-01`) und wird mit dem Merge von PR #7 als Tag `v2.5.0` freigegeben (siehe „Geplant: 2.5.0“).
 
 ## Leitlinien
 
@@ -14,7 +14,7 @@ Stand: 11.10.2026. Grundlage: `lasergun_phase1.md`, `lasergun_phase2(2).md`, `la
 
 ## Geplant: 2.5.0 – Experimentelle Tageslicht-Erkennung
 
-**Stand: implementiert in Branch `release/2.5.0`, in Praxisabnahme (nicht gemergt, nicht getaggt).** CV-10, CV-11 und CV-12 sind umgesetzt und mit synthetischen Szenen getestet; offen sind Aufnahmen mit echten Webcams und der Praxistest. Es wird keine bestimmte Erkennungsquote zugesagt, solange sie nicht gemessen wurde.
+**Stand: Praxisabnahme bestanden, Freigabe steht an (PR #7 gegen `main`, danach Tag `v2.5.0`).** CV-10, CV-11 und CV-12 sind umgesetzt und mit synthetischen Szenen getestet; die Praxisabnahme ist mit zwei echten Webcam-Aufnahmen abgeschlossen: `schuss-weiss-05` 10 von 10 Treffern, `schuss-hell-01` nach einer Korrektur 4 statt 115 Fehlauslöser in 30 s. Eine allgemeine Überlegenheit gegenüber `robust` ist damit nicht belegt und wird nicht behauptet; für `experimental` gilt weiterhin: keine zugesagte Erkennungsquote ohne Messung.
 
 **Ziel:** Zuverlässigere Erkennung von Laserimpulsen auf hellen, insbesondere weißen Zielscheiben bei normaler Raumbeleuchtung. LaserGun muss weiterhin mit handelsüblichen USB-Webcams und integrierten Laptop-Kameras funktionieren. Es werden **keine Spezialkameras, optischen Filter oder zusätzliche Sensorik** vorausgesetzt. Die Kamera liefert das Bild, das sie liefert (auch mit eigener Belichtungs- und Weißabgleichsregelung); LaserGun setzt nicht voraus, dass sich Belichtung oder Gain tatsächlich einstellen lassen.
 
