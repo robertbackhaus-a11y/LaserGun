@@ -62,7 +62,7 @@ class QtDrill(DrillCase):
 
     # ----------------------------------------------------------------------------------------------------
     def test_program_list_has_the_fourth_mode_and_keeps_the_others(self):
-        self.assertEqual([self.w.prog.itemData(i) for i in range(self.w.prog.count())], ["free", "sim", "game", "drill"])
+        self.assertEqual([self.w.prog.itemData(i) for i in range(self.w.prog.count())], ["free", "sim", "game", "drill", "dsb"])
         for key, mode in (("sim", "simsetup"), ("game", "gamesetup"), ("free", "setup"), ("drill", "drillsetup")):
             self.w.prog.setCurrentIndex(self.w.prog.findData(key))
             self.w.prog_changed()

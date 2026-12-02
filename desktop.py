@@ -1825,6 +1825,9 @@ class History(QDialog):
         v4.addWidget(self.dr_detail)
         v4.addWidget(btn("Ausgewählte Serie löschen", self.del_drill))
         tabs.addTab(w4, "Reaktion")
+        import dsb_ui
+        w5, self.reload_dsb = dsb_ui.history_tab(self, sys.modules[__name__])
+        tabs.addTab(w5, "DSB 2.53")
         self.reload()
 
     def lst(self, path):
@@ -1847,6 +1850,7 @@ class History(QDialog):
         self.section("Distanzsimulation", self.reload_sims)
         self.section("Fangschuss", self.reload_games)
         self.section("Reaktion", self.reload_drill)
+        self.section("DSB 2.53", self.reload_dsb)
         self.load_msg.setText(("Der Verlauf konnte nicht vollständig geladen werden: " + "; ".join(dict.fromkeys(self._errs)))
                               if self._errs else "")
 
@@ -2054,6 +2058,8 @@ class Main(QMainWindow):
         lv.addWidget(self.stage_hint)
         # Rechts: Tabs
         self.free, self.sim, self.game, self.drill = FreeMode(self), SimMode(self), GameMode(self), DrillMode(self)
+        import dsb_ui
+        self.dsb = dsb_ui.DsbMode(self, sys.modules[__name__])
         tabs = QTabWidget()
         tabs.addTab(self.scroll(self.training_panel()), "Training")
         tabs.addTab(self.scroll(self.settings_panel()), "Einstellungen")
@@ -2121,10 +2127,11 @@ class Main(QMainWindow):
         self.prog.addItem("Distanzsimulation (Kreisstufen)", "sim")
         self.prog.addItem("Fangschuss (Wild)", "game")
         self.prog.addItem("Reaktion (Zufalls-Startsignal)", "drill")
+        self.prog.addItem("DSB 2.53 GK-Pistole (4 m)", "dsb")
         self.prog.currentIndexChanged.connect(lambda *_: self.prog_changed())
         L.addWidget(self.prog)
         v.addWidget(self.prog_card)
-        for m in (self.free, self.sim, self.game, self.drill):
+        for m in (self.free, self.sim, self.game, self.drill, self.dsb):
             for c in m.cards():
                 v.addWidget(c)
         v.addStretch(1)
@@ -2251,10 +2258,10 @@ class Main(QMainWindow):
     # --- Modus -------------------------------------------------------------
     def set_mode(self, m):
         self.mode = m
-        self.prog_card.setVisible(m in ("setup", "simsetup", "gamesetup", "drillsetup"))
+        self.prog_card.setVisible(m in ("setup", "simsetup", "gamesetup", "drillsetup", "dsbsetup"))
         self.prog.blockSignals(True)
         set_combo(self.prog, "sim" if m.startswith("sim") else "game" if m.startswith("game")
-                  else "drill" if m.startswith("drill") else "free")
+                  else "drill" if m.startswith("drill") else "dsb" if m.startswith("dsb") else "free")
         self.prog.blockSignals(False)
         if hasattr(self, "keys"):
             self.keys["space"].setEnabled(m in ("drillsetup", "drillresult"))
@@ -2263,7 +2270,8 @@ class Main(QMainWindow):
         vis = {"setup": self.free.setup, "run": self.free.run, "result": self.free.res,
                "simsetup": self.sim.setup, "simrun": self.sim.run, "simresult": self.sim.res,
                "gamesetup": self.game.setup, "gamerun": self.game.run, "gameresult": self.game.res,
-               "drillsetup": self.drill.setup, "drillrun": self.drill.run, "drillresult": self.drill.res}
+               "drillsetup": self.drill.setup, "drillrun": self.drill.run, "drillresult": self.drill.res,
+               "dsbsetup": self.dsb.setup, "dsbrun": self.dsb.run, "dsbresult": self.dsb.res}
         for k, c in vis.items():
             c.setVisible(k == m)
         self.update_draw()
@@ -2279,12 +2287,16 @@ class Main(QMainWindow):
         elif p == "drill":
             self.set_mode("drillsetup")
             self.drill.enter()
+        elif p == "dsb":
+            self.set_mode("dsbsetup")
+            self.dsb.enter()
         else:
             self.set_mode("setup")
 
     def update_draw(self):
         m = self.mode
-        draw = m in ("setup", "drillsetup") or (m == "simsetup" and len(self.sim.corners) < 4) or (m == "gamesetup" and len(self.game.corners) < 4)
+        draw = m in ("setup", "drillsetup") or (m == "simsetup" and len(self.sim.corners) < 4) or (m == "gamesetup" and len(self.game.corners) < 4) \
+            or (m == "dsbsetup" and len(self.dsb.corners) < 4)
         self.view.set_draw(draw)
         if m == "setup":
             self.stage_hint.setText("Klick ins Bild setzt Polygonpunkte.")
@@ -2294,6 +2306,8 @@ class Main(QMainWindow):
             self.stage_hint.setText(f"Eckmarke {len(self.sim.corners) + 1} der Scheibe anklicken.")
         elif m == "gamesetup" and len(self.game.corners) < 4:
             self.stage_hint.setText(f"Eckmarke {len(self.game.corners) + 1} der Scheibe anklicken.")
+        elif m == "dsbsetup" and len(self.dsb.corners) < 4:
+            self.stage_hint.setText(f"Eckmarke {len(self.dsb.corners) + 1} der Scheibe anklicken.")
         else:
             self.stage_hint.setText("")
 
@@ -2306,6 +2320,8 @@ class Main(QMainWindow):
             self.game.click(x, y)
         elif self.mode == "drillsetup":
             self.drill.click(x, y)
+        elif self.mode == "dsbsetup":
+            self.dsb.click(x, y)
         self.update_draw()
 
     def key_space(self):
@@ -2332,6 +2348,8 @@ class Main(QMainWindow):
             self.game.overlay(p, r, m, st)
         elif m.startswith("drill"):
             self.drill.overlay(p, r, m, st)
+        elif m.startswith("dsb"):
+            self.dsb.overlay(p, r, m, st)
         else:
             self.free.overlay(p, r, m, st)
 
@@ -2401,6 +2419,8 @@ class Main(QMainWindow):
                 self.set_mode("gamerun")
             elif st.get("drill"):
                 self.set_mode("drillrun")
+            elif st.get("dsb"):
+                self.set_mode("dsbrun")
         c = st["camera"]
         dev = f" ({c['device']})" if c.get("device") else ""
         fmt = f" · {c['format']}" if c.get("format") else ""
@@ -2455,10 +2475,20 @@ class Main(QMainWindow):
                 self.set_mode("drillresult")
             else:
                 self.set_mode("drillsetup")
+        if m == "dsbrun":
+            if st.get("dsb"):
+                self.dsb.update_run(st["dsb"])
+            elif st.get("dsb_result"):
+                self.dsb.show_result(st["dsb_result"])
+                self.set_mode("dsbresult")
+            else:
+                self.set_mode("dsbsetup")
         self.beeps(st)
 
     def beeps(self, st):
         m = self.mode
+        if m.startswith("dsb"):
+            return                                   # Wettkampf: keine Trefferansage, nur die Kommandotöne
         if m in ("drillrun", "drillresult"):
             hs = (st.get("drill") or st.get("drill_result") or {}).get("shots", [])
             last = hs[-1] if hs else None
@@ -2528,6 +2558,7 @@ class Main(QMainWindow):
         self.sim.init(s)
         self.game.init(s, st.get("game_style"))
         self.drill.init(s)
+        self.dsb.init(s)
         self.net_on.blockSignals(True)
         self.net_on.setChecked(bool(s.get("net_enabled")))
         self.net_on.blockSignals(False)

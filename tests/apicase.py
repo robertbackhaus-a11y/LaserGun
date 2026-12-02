@@ -20,6 +20,8 @@ def reset_app_state():
         app.gm_result = None
         app.dr = None
         app.dr_result = None
+        app.ds = None
+        app.ds_result = None
         app._storage_error = None
         app._epoch_t = 0.0
         app._closing = False
