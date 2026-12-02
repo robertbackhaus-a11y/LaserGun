@@ -145,7 +145,7 @@ Programm **DSB 2.53 GK-Pistole (4 m)** – nur im Programmfenster, wie das Reakt
 3. **Visierbild „Spiegel aufsitzend“:** Der Laserpunkt gilt als Haltepunkt am unteren Spiegelrand. Gewertet wird ein virtueller Treffer um den Spiegelradius darüber; der Laserpunkt selbst wird unverändert gespeichert. Keine ballistische Korrektur.
 4. Wertung: ganze Ringe, Schusslochrand 9 mm berührt den Ring = höherer Wert. Treffer nach LADEN vor START zählen nicht und kosten 2 Ringe, je Schuss zu viel werden die höchsten Werte gestrichen und 2 Ringe abgezogen (Regel 2.5.2, nicht in der Probe). Treffer nach STOP zählen nicht.
 
-**Nicht geprüft:** Die Ringmaße und Spiegel entsprechen der ISSF-Präzisions- bzw. Schnellfeuerscheibe und sind nicht am DSB-Scheibenblatt geprüft. Der Abstand ACHTUNG → Zählen (2 s) ist in der Regel nicht festgelegt. Ergebnisse stehen im *Verlauf* unter „DSB 2.53“.
+Ringmaße und Spiegel nach DSB-Sportordnung Anhang 0.20: Präzision Scheibe Nr. 4, Duell Scheibe Nr. 9; der Innenzehner wird nicht ausgewertet. **Nicht in der Regel festgelegt:** Der Abstand ACHTUNG → Zählen (2 s) ist in der Regel nicht festgelegt. Ergebnisse stehen im *Verlauf* unter „DSB 2.53“.
 
 ## Anzeige des Zielbereichsrahmens
 

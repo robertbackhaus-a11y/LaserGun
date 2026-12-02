@@ -9,8 +9,9 @@ ACHTUNG – 3-2-1-START – STOP (2.21.6). Abzüge nach 2.5.2: je Schuss zu viel
 2 Ringe Abzug, Schuss nach LADEN vor dem Serienbeginn nicht gewertet und 2 Ringe Abzug (nicht in der Probe).
 Nicht in der Regel festgelegt und hier gesetzt: Abstand ACHTUNG → 3 (ATTN_S) und 1 s je Zählschritt.
 
-Scheibenmaße (Ringradien, Spiegel) stammen NICHT aus einem DSB-Scheibenblatt: Es sind die Maße der ISSF-
-Präzisions- bzw. Schnellfeuerscheibe. Sie sind bis zur Prüfung am Scheibenblatt als unverifiziert gekennzeichnet.
+Scheibenmaße nach DSB-Sportordnung Anhang 0.20 (Zielscheiben, Stand 2014): Präzision = Scheibe Nr. 4
+(Ringe 1-10, Ø 50 bis 500 mm in 50-mm-Schritten, Spiegel Ø 200 mm), Duell = Scheibe Nr. 9 (Ringe 5-10,
+Ø 100/180/260/340/420/500 mm, Spiegel Ø 500 mm). Innenzehner (Ø 25 bzw. 50 mm) wird nicht ausgewertet.
 
 Wertung: Der Laserpunkt (Haltepunkt) wird unverändert erfasst (nx, ny). Daraus entsteht ein virtueller
 Wertungstreffer nach dem Visierbild: „Spiegel aufsitzend“ = Haltepunkt am unteren Spiegelrand, Treffpunkt in der
@@ -47,13 +48,14 @@ GRACE_S = 0.5                            # nach STOP: Kamerabilder aus der Schie
 PENALTY = 2                              # Ringe je Schuss zu viel / je Schuss vor dem Start (2.5.2)
 MIN_TEN_PX = circles.MIN_CIRCLE_PX       # Zehn der Präzisionsscheibe mindestens so groß im Kamerabild
 
-# Ringradien in mm auf der 25-m-Scheibe (UNVERIFIZIERT, siehe oben), Spiegelradius, Lage der Mitte auf dem Blatt (mm)
+# Ringradien in mm auf der 25-m-Scheibe (DSB SpO Anhang 0.20, Scheibe Nr. 4 / Nr. 9), Spiegelradius, Lage der Mitte auf dem Blatt (mm)
 TARGETS = {
     "prec": {"title": "Präzisionsscheibe", "rings": [(v, 25.0 * (11 - v)) for v in range(10, 0, -1)],
              "mirror": 100.0, "center": circles.CENTER_MM},
     "duel": {"title": "Duellscheibe", "rings": [(10, 50.0)] + [(v, 50.0 + 40.0 * (10 - v)) for v in range(9, 4, -1)],
              "mirror": 250.0, "center": circles.CENTER_MM},
 }
+SHEET = {"prec": 4, "duel": 9}       # Nummer im DSB-Scheibenblatt (Anhang 0.20)
 SIGHTS = {"6uhr": "Spiegel aufsitzend"}
 PROGRAM = [
     {"phase": "probe", "title": "Probe", "target": "prec", "series": 1, "time": 150.0, "scored": False},
@@ -459,7 +461,7 @@ def _page(tid):
     pg.text(28, 30, f"DSB 2.53 - Großkaliberpistole 9 mm  |  {t['title']}", 13, True)
     pg.text(28, 37, f"Simulationsentfernung {SIM_M:g} m (Referenz {REF_M:g} m, Maßstab 1:{1 / K:g})  |  "
                     f"Ringe {t['rings'][-1][0]}-10  |  Visierbild Spiegel aufsitzend", 9)
-    pg.text(28, 42.5, "Ringmaße nach ISSF-Scheibe, nicht am DSB-Scheibenblatt geprüft.", 8.5)
+    pg.text(28, 42.5, f"Maße nach DSB-Sportordnung Anhang 0.20, Scheibe Nr. {SHEET[tid]}, verkleinert auf {SIM_M:g} m.", 8.5)
     pg.gray(1)
     pg.gray(0, True)
     pg.width(.25)

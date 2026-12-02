@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unveröffentlicht
-- **Neuer Modus DSB 2.53 GK-Pistole (4 m)** (`dsb.py`, `dsb_ui.py`, nur Programmfenster): zusammenhängender Wettkampf nach DSB-Sportordnung Regel 2.21 mit Probe, Präzision 4 × 5 / 150 s und Duell 4 × 5 / 20 s, automatischem Serien-, Phasen- und Scheibenwechsel, Kommandotönen, Visierbild „Spiegel aufsitzend“ mit virtuellem Wertungstreffer, Abzügen nach 2.5.2 und eigener Speicherung (Tabellen `dsb_series`, `dsb_shots`). Ringmaße nicht am DSB-Scheibenblatt geprüft. Übrige Modi unverändert; `audio.Beeper` nimmt optional Tonhöhe, Dauer und Dateiname an (Standard wie bisher)
+- **Neuer Modus DSB 2.53 GK-Pistole (4 m)** (`dsb.py`, `dsb_ui.py`, nur Programmfenster): zusammenhängender Wettkampf nach DSB-Sportordnung Regel 2.21 mit Probe, Präzision 4 × 5 / 150 s und Duell 4 × 5 / 20 s, automatischem Serien-, Phasen- und Scheibenwechsel, Kommandotönen, Visierbild „Spiegel aufsitzend“ mit virtuellem Wertungstreffer, Abzügen nach 2.5.2 und eigener Speicherung (Tabellen `dsb_series`, `dsb_shots`). Ringmaße nach DSB-SpO Anhang 0.20 (Scheibe Nr. 4 / Nr. 9). Übrige Modi unverändert; `audio.Beeper` nimmt optional Tonhöhe, Dauer und Dateiname an (Standard wie bisher)
 
 ## 2.5.0 – 2026-10-13
 Experimentelle Tageslicht-Erkennung (Versuchsstand, zur Praxisabnahme). Die Erkennungsarten `classic` und `robust` sind unverändert, `robust` bleibt Standard; Trainingsprogramme, Wertung, Zielbereiche, Distanzfunktionen, Reaktionstraining, Kamera- und Auflösungswahl und das Datenbankschema sind unverändert.

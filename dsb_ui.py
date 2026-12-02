@@ -39,7 +39,7 @@ class DsbMode:
                            U.btn("PDF Duellscheibe", lambda: self.pdf("duel"))))
         L.addWidget(U.lab("Beide Blätter an derselben Stelle aufhängen (eine Kalibrierung gilt für beide). Beim Scheibenwechsel "
                           "die Duellscheibe in der LADEN-Zeit vor Duell 1 auflegen; die Wertung wechselt automatisch."))
-        L.addWidget(U.lab("Ringmaße nach ISSF-Scheibe, nicht am DSB-Scheibenblatt geprüft."))
+        L.addWidget(U.lab("Maße nach DSB-Sportordnung Anhang 0.20 (Präzision Scheibe Nr. 4, Duell Scheibe Nr. 9)."))
         self.calhint = U.lab()
         L.addWidget(self.calhint)
         L.addLayout(U.hrow(U.btn("Ecke zurück", self.undo), U.btn("Letzte Kalibrierung", self.last_cal)))
