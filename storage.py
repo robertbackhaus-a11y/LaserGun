@@ -330,7 +330,8 @@ def drill_delete(series_id):
 _KINDS = {"session": ("sessions", "hits", "session_id", "ts", "x", "y"),
           "sim": ("sim_series", "sim_shots", "series_id", "ts", "nx", "ny"),
           "game": ("game_series", "game_shots", "series_id", "ts", "nx", "ny"),
-          "drill": ("drill_series", "drill_shots", "series_id", "ts", "nx", "ny")}
+          "drill": ("drill_series", "drill_shots", "series_id", "ts", "nx", "ny"),
+          "dsb": ("dsb_series", "dsb_shots", "series_id", "ts", "nx", "ny")}
 
 
 def unit_exists(kind, uid, started):

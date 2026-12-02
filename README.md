@@ -1,6 +1,6 @@
 # LaserGun 2.5 – Dry-Fire-Lasertrainer (macOS · Windows · Linux)
 
-Webcam (z. B. Hama C-400) + rote Laserpatrone → Treffererkennung, Wertung, Verlauf. LaserGun erkennt den Laserpunkt im Kamerabild, ordnet ihn einem Ziel zu und wertet das Training aus. Es gibt vier Trainingsmodi.
+Webcam (z. B. Hama C-400) + rote Laserpatrone → Treffererkennung, Wertung, Verlauf. LaserGun erkennt den Laserpunkt im Kamerabild, ordnet ihn einem Ziel zu und wertet das Training aus. Es gibt fünf Trainingsmodi.
 
 ## Trainingsmodi
 
@@ -12,6 +12,7 @@ Das Programm wird im Tab *Training* oben ausgewählt (Reihenfolge in der Auswahl
 | **Distanzsimulation (Kreisstufen)** | Kleinere Scheibe auf kurzer Distanz als Ersatz für eine größere auf weiter Distanz, Serien mit Trefferquote | ja | ja |
 | **Fangschuss (Wild)** | Hirn- und Kammerzonen von Schwarz-, Reh- und Rotwild, Punktewertung | ja | ja |
 | **Reaktion (Zufalls-Startsignal)** | Zufälliger Startton, Zeit bis zum Treffer, A/C/D-Zonen mit Strafzeit | ja | **nein** |
+| **DSB 2.53 GK-Pistole (4 m)** | Wettkampf 25 m Pistole 9 mm: Probe, Präzision, Duell in einem Durchlauf, Kommandotöne, Ringwertung | ja | **nein** |
 
 Alle Modi nutzen dieselbe Kamera und dieselbe Treffererkennung. Die Ergebnisse stehen im *Verlauf*.
 
@@ -135,6 +136,16 @@ Programm **Reaktion (Zufalls-Startsignal)** – **nur im Programmfenster (Qt)**,
 **Messgenauigkeit:** Die Zeit ist eine anwendungsseitige Messung, keine kalibrierte. Gemessen wird vom Beginn des Startsignals bis zu dem Zeitpunkt, zu dem die Kamera das Bild mit dem Laserpunkt geliefert hat; beide Zeiten stammen von derselben monotonen Uhr. Nicht enthalten sind die Verzögerung von Kamera und Treiber (Puffer, Belichtung) und die des Lautsprechers (bei Bluetooth deutlich). Abgezogen wird die halbe Belichtungszeit (Sollwert) und ein einstellbarer Zeitausgleich. Die Auflösung ist durch den Bildabstand begrenzt (bei 30 fps ca. 33 ms). Mit `sounddevice` (PortAudio) wird der Ton-Zeitpunkt aus der Ausgabezeit des Audiogeräts abgeleitet, die Unsicherheit ist mit ca. ± 10 ms geschätzt; ohne `sounddevice` startet ein Systemplayer mit geschätzter Latenz (ca. ± 80 ms). Beide Werte sind Schätzungen und nicht gemessen. Für Vergleiche zwischen Serien am selben Aufbau ist die Messung brauchbar, für absolute Zeiten nicht ohne eigene Kalibrierung.
 
 Ist kein Startsignal möglich (kein Abspielprogramm, Audiogerät fehlt), endet das Training mit einer Meldung, ohne eine Zeit zu messen.
+
+## DSB 2.53 GK-Pistole (4 m)
+
+Programm **DSB 2.53 GK-Pistole (4 m)** – nur im Programmfenster, wie das Reaktionstraining mit Tonausgabe. Grundlage ist die DSB-Sportordnung Teil 2, Regel 2.21 (Stand 01.01.2021).
+1. **PDF Präzisionsscheibe** und **PDF Duellscheibe** drucken (je ein A4-Blatt, schwarz-weiß, Scheibe mittig, Maßstab 4 m ≙ 25 m, Eckmarken 1–4, Kontrollmaß 100 mm; 100 % / tatsächliche Größe). Präzisionsscheibe auf 4 m aufhängen, Eckmarken im Kamerabild anklicken. Die Duellscheibe wird später an derselben Stelle aufgelegt; die Kalibrierung gilt für beide.
+2. **Wettkampf starten.** Danach läuft alles ohne Bedienung am Rechner: Probeserie 5 Schuss / 150 s (abschaltbar), Präzision 4 × 5 Schuss / 150 s, automatischer Wechsel der Wertung auf die Duellscheibe (Anzeige „Scheibenwechsel“, Blatt in der LADEN-Zeit vor Duell 1 tauschen), Duell 4 × 5 Schuss / 20 s, Ergebnis. Je Serie: LADEN (60 s, kürzbar), ACHTUNG, drei Zähltöne, START, STOP. Höchstergebnis 400 Ringe.
+3. **Visierbild „Spiegel aufsitzend“:** Der Laserpunkt gilt als Haltepunkt am unteren Spiegelrand. Gewertet wird ein virtueller Treffer um den Spiegelradius darüber; der Laserpunkt selbst wird unverändert gespeichert. Keine ballistische Korrektur.
+4. Wertung: ganze Ringe, Schusslochrand 9 mm berührt den Ring = höherer Wert. Treffer nach LADEN vor START zählen nicht und kosten 2 Ringe, je Schuss zu viel werden die höchsten Werte gestrichen und 2 Ringe abgezogen (Regel 2.5.2, nicht in der Probe). Treffer nach STOP zählen nicht.
+
+**Nicht geprüft:** Die Ringmaße und Spiegel entsprechen der ISSF-Präzisions- bzw. Schnellfeuerscheibe und sind nicht am DSB-Scheibenblatt geprüft. Der Abstand ACHTUNG → Zählen (2 s) ist in der Regel nicht festgelegt. Ergebnisse stehen im *Verlauf* unter „DSB 2.53“.
 
 ## Anzeige des Zielbereichsrahmens
 

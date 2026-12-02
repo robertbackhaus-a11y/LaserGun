@@ -47,15 +47,15 @@ def tone(freq=2000.0, dur=0.20, vol=0.7):
 
 
 class Beeper:
-    def __init__(self, folder):
+    def __init__(self, folder, freq=2000.0, dur=0.20, name="start_beep"):
         self.mode, self.stream, self.latency = "none", None, 0.0
         self._lock = threading.Lock()
         self._buf, self._pos, self._onset, self._started = None, 0, None, threading.Event()
         self._proc = None
         self._gen = 0                       # zählt Abbrüche (stop()): ein beep(), das einen Abbruch erlebt, spielt nichts mehr
-        self.wav = Path(folder) / "start_beep.wav"
+        self.wav = Path(folder) / f"{name}.wav"
         self.wav.parent.mkdir(parents=True, exist_ok=True)
-        data = tone()
+        data = tone(freq, dur)
         with wave.open(str(self.wav), "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)

@@ -1,5 +1,8 @@
 # Changelog
 
+## Unveröffentlicht
+- **Neuer Modus DSB 2.53 GK-Pistole (4 m)** (`dsb.py`, `dsb_ui.py`, nur Programmfenster): zusammenhängender Wettkampf nach DSB-Sportordnung Regel 2.21 mit Probe, Präzision 4 × 5 / 150 s und Duell 4 × 5 / 20 s, automatischem Serien-, Phasen- und Scheibenwechsel, Kommandotönen, Visierbild „Spiegel aufsitzend“ mit virtuellem Wertungstreffer, Abzügen nach 2.5.2 und eigener Speicherung (Tabellen `dsb_series`, `dsb_shots`). Ringmaße nicht am DSB-Scheibenblatt geprüft. Übrige Modi unverändert; `audio.Beeper` nimmt optional Tonhöhe, Dauer und Dateiname an (Standard wie bisher)
+
 ## 2.5.0 – 2026-10-13
 Experimentelle Tageslicht-Erkennung (Versuchsstand, zur Praxisabnahme). Die Erkennungsarten `classic` und `robust` sind unverändert, `robust` bleibt Standard; Trainingsprogramme, Wertung, Zielbereiche, Distanzfunktionen, Reaktionstraining, Kamera- und Auflösungswahl und das Datenbankschema sind unverändert.
 - **Neue Erkennungsart `experimental`** (CV-10, `daylight.py`): Hintergrundmodell pro Pixel, dynamische Schwelle, Belichtungsausgleich (für nicht abschaltbare Autobelichtung), Kandidaten aus Helligkeit, Rötung und neu gesättigten Pixeln (auch weiße Punkte mit Hof oder Loch im Kern), Clusterprüfung nach Größe, Form, Dichte und Zusammenhang, Unterdrückung großflächiger Bewegung und Beleuchtungsänderung. Auswählbar im Programmfenster (Karte *Empfindlichkeit*, wirkt sofort) und über `detector` in den Einstellungen (ungültige Werte werden mit 400 abgewiesen). Nur normale Webcams; keine Spezialhardware. ShootOFF diente nur als fachliche Referenz, es wurde kein fremder Code übernommen

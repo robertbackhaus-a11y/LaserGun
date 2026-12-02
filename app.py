@@ -38,6 +38,7 @@ import circles
 import audio
 import recovery
 import drill as drillmod
+import dsb as dsbmod
 import game as wild
 import storage
 import camctl
@@ -81,6 +82,8 @@ DEFAULTS = {
     # Reaktionstraining (Zufalls-Beep)
     "drill_zones": [], "drill_distance": 3, "drill_n": 10, "drill_dmin": 2.0, "drill_dmax": 5.0,
     "drill_timeout": 4.0, "drill_pause": 3.0, "drill_comp_ms": 0, "drill_pen": None,
+    # Wettkampf DSB 2.53 (dsb.py)
+    "dsb_corners": None, "dsb_probe": True, "dsb_load": 60.0,
     # Netzwerk
     "net_enabled": False,  # andere Rechner im Netz dürfen zugreifen (gilt nach Neustart)
     "net_pw": None,        # salt$pbkdf2 – Passwort für Bedienung; ohne = nur Zuschauen
@@ -308,6 +311,7 @@ def _init_storage():
         log.error("Datenbank %s ist unlesbar (%s) – sie wird als %s beiseitegelegt, eine neue Datenbank beginnt", storage.DB, e, aside.name)
         os.replace(storage.DB, aside)
         storage.init()
+    dsbmod.init_db()
 
 
 _init_storage()
@@ -323,6 +327,8 @@ gm = None          # laufende Fangschuss-Serie
 gm_result = None
 dr = None          # laufendes Reaktionstraining {"id", "cfg", "engine", "shots"}
 dr_result = None
+ds = None          # laufender Wettkampf DSB 2.53 {"id", "cfg", "geo", "geom", "engine", "shots", "area"}
+ds_result = None
 _epoch_t = 0.0     # time.monotonic() des letzten Starts/Endes einer Einheit: Treffer, deren Bild davor liegt, gehören nicht mehr dazu
 _storage_error = None   # {"error", "ts"}: letzter Speicherfehler während einer Einheit; besteht, bis alles nachgespeichert ist
 _journal = []           # Einheiten (laufende und beendete mit Ungespeichertem), siehe _journal_add; nur mit lock verändern
@@ -339,7 +345,7 @@ def _mark_epoch():
 
 def _update_region():
     """Zielbereich der laufenden Einheit an die Erkennung geben (Überbelichtungsdiagnose im Modus experimental)."""
-    unit = sim or gm or session
+    unit = sim or gm or session or ds
     area = unit.get("area") if unit else (dr["engine"].area if dr else None)
     cam.detector.set_region(area)
 
@@ -388,6 +394,10 @@ def _try(fn, *args):
 # finish_saved False hat ihren Abschluss (Ende, Kennzahlen) nicht gespeichert. Wiederholungen schreiben nur, was fehlt – dadurch
 # entstehen keine doppelten Einheiten oder Schüsse.
 _ADD_SHOT = {"session": "add_hit", "sim": "sim_add_shot", "game": "game_add_shot", "drill": "drill_add_shot"}
+
+
+def _add_shot_fn(kind):
+    return dsbmod.db_add_shot if kind == "dsb" else getattr(storage, _ADD_SHOT[kind])
 
 
 def _journal_add(kind, uid, started, header, shots):
@@ -442,6 +452,8 @@ def _finish_row(e):
         storage.sim_finish(e["id"], e["ended"], e["stats"], e["complete"])
     elif e["kind"] == "game":
         storage.game_finish(e["id"], e["ended"], e["stats"], e["complete"])
+    elif e["kind"] == "dsb":
+        dsbmod.db_finish(e["id"], e["ended"], e["stats"], e["complete"])
     else:
         storage.drill_finish(e["id"], e["ended"], e["stats"], e["complete"])
 
@@ -456,7 +468,7 @@ def _flush_entry(e):
                 if have is None:                      # was schon in der Datenbank steht (ein Schreibversuch kann trotz Fehlermeldung
                     have = storage.shot_keys(e["kind"], e["id"])      # angekommen sein): nicht ein zweites Mal schreiben
                 found = have.get(storage.shot_key(x))
-                x["db_id"] = found if found is not None else getattr(storage, _ADD_SHOT[e["kind"]])(e["id"], x)
+                x["db_id"] = found if found is not None else _add_shot_fn(e["kind"])(e["id"], x)
                 saved += 1
         if e["closed"] and not e["finish_saved"]:
             _finish_row(e)
@@ -543,7 +555,7 @@ def on_hit(nx, ny, peak):
         _seq += 1
         h = {"id": _seq, "x": round(nx, 5), "y": round(ny, 5), "ts": time.time(),
              "peak": peak, "target": None, "score": None, "t": t}
-        unit = None if dr else (sim or gm or session)
+        unit = None if dr else (sim or gm or session or ds)
         if unit and _outside(unit.get("area"), nx, ny):
             test_hits.append(h)                        # außerhalb des Zielbereichs (meist Spiegelung): nur anzeigen, nicht werten
             del test_hits[:-25]
@@ -556,6 +568,8 @@ def on_hit(nx, ny, peak):
             sim_shot(h)
         elif gm:
             gm_shot(h)
+        elif ds:
+            ds_shot(h)
         elif session:
             h["target"], h["score"] = classify(nx, ny)
             h["db_id"] = _stored(storage.add_hit, session["id"], h)
@@ -666,6 +680,63 @@ def dr_public(d=None):
     return {"id": d["id"], "cfg": d["cfg"], "state": d["engine"].public(),
             "stats": drillmod.stats(d["shots"], d["cfg"]["pen"]), "shots": [dr_pub(x) for x in d["shots"]]}
 
+
+
+# --- Wettkampf DSB 2.53 (Ablauf, Wertung und Speicherung in dsb.py) -------------------------------------------------
+def ds_pub(s):
+    return {k: s.get(k) for k in ("id", "x", "y", "vnx", "vny", "ring", "phase", "serie", "status", "target")}
+
+
+def ds_shot(h):
+    """Treffer im laufenden Wettkampf (lock gehalten): Laserpunkt unverändert, Wertung über den virtuellen Treffer (dsb.Match.hit)."""
+    s = ds["engine"].hit(h)
+    if s is None:                                     # vor dem ersten LADEN, nach STOP, Ende: nur Testtreffer
+        test_hits.append(h)
+        del test_hits[:-25]
+        return
+    s["id"], s["peak"] = h["id"], h["peak"]
+    s["db_id"] = _stored(dsbmod.db_add_shot, ds["id"], s)
+    ds["shots"].append(s)
+
+
+def ds_stats(d=None):
+    d = ds if d is None else d
+    return dsbmod.evaluate(d["shots"], d["cfg"]["program"], list(d["engine"].closed))
+
+
+def ds_done(complete):
+    """Vom Ablaufthread am Ende (fertig, abgebrochen oder Fehler)."""
+    with lock:
+        _ds_finish_locked(complete)
+
+
+def _ds_finish_locked(complete):
+    global ds, ds_result
+    if not ds:
+        return
+    st = ds_stats()
+    error = ds["engine"].error
+    if ds["shots"]:
+        ended = time.time()
+        ok = _try(dsbmod.db_finish, ds["id"], ended, st, complete)
+        _close_entry("dsb", ds["id"], ended, bool(complete), st, ok)
+    else:
+        _try(dsbmod.db_delete, ds["id"])
+        _journal_drop("dsb", ds["id"])
+    ds_result = ({"id": ds["id"], "cfg": ds["cfg"], "geom": ds["geom"], "stats": st, "complete": complete, "error": error,
+                  "shots": [ds_pub(x) for x in ds["shots"]]} if ds["shots"] or error else None)
+    ds = None
+    _mark_epoch()
+
+
+def ds_public(d=None):
+    d = ds if d is None else d
+    if not d:
+        return None
+    state = d["engine"].public()
+    cur = [x for x in d["shots"] if x["phase"] == state["block"] and x["serie"] == state["serie"]]
+    return {"id": d["id"], "cfg": d["cfg"], "geom": d["geom"], "state": state, "stats": ds_stats(d),
+            "current": dsbmod.series_eval(cur, state["scored"]), "shots": [ds_pub(x) for x in d["shots"]]}
 
 def sim_stats(shots, c):
     return circles.series_stats(shots, c["stage"], c["real"], c["sim"], c["caliber"], c["cal_on"], c["hand"])
@@ -788,6 +859,7 @@ def shutdown(reason="Programmende"):
         first = not _closing
         _closing = True
         eng = dr["engine"] if dr else None
+        deng = ds["engine"] if ds else None
     if not first:
         with lock:
             out["unsaved"] = _unsaved_count()
@@ -797,10 +869,16 @@ def shutdown(reason="Programmende"):
         eng.stop()
         eng.thread.join(2.0)                 # nicht unter lock: der Ablaufthread braucht ihn zum Abschließen
         out["stopped"].append("drill")
+    if deng:
+        deng.stop()
+        deng.thread.join(2.0)                # nicht unter lock: der Ablaufthread braucht ihn zum Abschließen
+        out["stopped"].append("dsb")
     try:
         with lock:
             if dr:                           # Thread antwortet nicht rechtzeitig: Einheit hier abschließen
                 _dr_finish_locked(False)
+            if ds:
+                _ds_finish_locked(False)
             if session:
                 _stop_session_locked()
                 out["stopped"].append("session")
@@ -821,7 +899,8 @@ def shutdown(reason="Programmende"):
                               out["unsaved"])
     except Exception:  # noqa: BLE001
         log.exception("Fehler beim Beenden der Einheiten")
-    for what, fn in (("Audio", lambda: _beeper and _beeper.close()), ("Kamera", cam.stop)):
+    for what, fn in (("Audio", lambda: _beeper and _beeper.close()), ("Audio DSB", lambda: _dsb_sig and _dsb_sig.close()),
+                     ("Kamera", cam.stop)):
         try:
             fn()
         except Exception:  # noqa: BLE001
@@ -840,10 +919,11 @@ def _import_unit(u):
     else:
         uid, have = {"session": lambda: storage.create_session(started, hdr["note"], hdr["targets"], hdr["frame_w"], hdr["frame_h"]),
                      "sim": lambda: storage.sim_create(started, hdr["cfg"]), "game": lambda: storage.game_create(started, hdr["cfg"]),
-                     "drill": lambda: storage.drill_create(started, hdr["cfg"])}[kind](), set()
+                     "drill": lambda: storage.drill_create(started, hdr["cfg"]),
+                     "dsb": lambda: dsbmod.db_create(started, hdr["cfg"])}[kind](), set()
     for x in shots:
         if storage.shot_key(x) not in have:                    # nur gegen den Stand vor dem Import prüfen (siehe _flush_entry)
-            getattr(storage, _ADD_SHOT[kind])(uid, x)
+            _add_shot_fn(kind)(uid, x)
     ended = u["ended"] if u.get("closed") and u.get("ended") else (max((x["ts"] for x in shots), default=started))
     complete = bool(u.get("closed") and u.get("complete"))                       # offen gebliebene Einheiten: abgebrochen
     if kind == "session":
@@ -852,6 +932,8 @@ def _import_unit(u):
         storage.sim_finish(uid, ended, sim_stats(shots, hdr["cfg"]), complete)
     elif kind == "game":
         storage.game_finish(uid, ended, wild.series_stats(shots), complete)
+    elif kind == "dsb":
+        dsbmod.db_finish(uid, ended, dsbmod.evaluate(shots, hdr["cfg"]["program"]), complete)
     else:
         storage.drill_finish(uid, ended, drillmod.stats(shots, hdr["cfg"]["pen"]), complete)
 
@@ -1338,6 +1420,7 @@ def _state_snapshot():
             "sim": series(sim), "sim_result": sim_result, "gm": series(gm), "gm_result": gm_result,
             "dr": None if not dr else {"id": dr["id"], "cfg": dr["cfg"], "engine": dr["engine"], "shots": list(dr["shots"])},
             "dr_result": dr_result,
+            "ds": None if not ds else {**ds, "shots": list(ds["shots"])}, "ds_result": ds_result,
             "storage": ({**_storage_error, "pending": _unsaved_count(), "file": str(RECOVERY_FILE) if RECOVERY_FILE.exists() else None}
                         if _storage_error else None)}
 
@@ -1389,6 +1472,7 @@ def api_state():
                    sim=sim_public(snap["sim"]), sim_result=snap["sim_result"],
                    game=gm_public(snap["gm"]), game_result=snap["gm_result"],
                    drill=dr_public(snap["dr"]), drill_result=snap["dr_result"], storage=snap["storage"],
+                   dsb=ds_public(snap["ds"]), dsb_result=snap["ds_result"],
                    game_style=wild.style_norm(settings.get("game_style")),
                    camera=cam.status(), settings=settings_public(), uvc=tool[0],
                    access={"role": role(), "has_pw": bool(settings.get("net_pw"))},
@@ -1435,7 +1519,7 @@ def api_start():
     if not tl:
         return jsonify(error="Kein gültiges Ziel (mind. 3 Punkte)."), 400
     with lock:
-        if session or sim or gm or dr:
+        if session or sim or gm or dr or ds:
             return jsonify(error="Session/Serie läuft bereits."), 409
         note = (note or "").strip()[:200]
         _flush_locked()                      # Fehlendes aus früheren Einheiten nachspeichern, falls die Datenbank wieder da ist
@@ -1563,7 +1647,7 @@ def api_camera():
     changed = res is not None and res != (settings["camera_width"], settings["camera_height"])
     if changed:
         with lock:
-            busy = bool(session or sim or gm or dr)
+            busy = bool(session or sim or gm or dr or ds)
         if busy:
             return jsonify(error="Die Auflösung lässt sich nicht während einer laufenden Session oder Serie ändern."), 409
     settings["camera_index"] = idx
@@ -1646,7 +1730,7 @@ def api_sim_start():
         return jsonify(error=f"Kreis nur {chk['circle_px']} px groß (min. {circles.MIN_CIRCLE_PX} px). "
                              "Kamera näher/zoomen oder größere Stufe."), 400
     with lock:
-        if session or sim or gm or dr:
+        if session or sim or gm or dr or ds:
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(sim_real=cfg["real"], sim_sim=cfg["sim"], sim_n=cfg["n"], sim_caliber=cfg["caliber"],
                         sim_cal_on=cfg["cal_on"], sim_hand=cfg["hand"], sim_corners=geo.corners)
@@ -1808,7 +1892,7 @@ def api_drill_start():
     cfg.update(audio=bp.mode, audio_latency_ms=round(bp.latency * 1000, 1), audio_uncertainty_ms=round(bp.uncertainty_s * 1000),
                exposure_comp_ms=round(exp_s * 500, 1), frame_ms=round(1000 / fps) if fps else None)
     with lock:
-        if session or sim or gm or dr:
+        if session or sim or gm or dr or ds:
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(drill_zones=zones, drill_distance=cfg["distance"], drill_n=cfg["n"], drill_dmin=cfg["dmin"],
                         drill_dmax=cfg["dmax"], drill_timeout=cfg["timeout"], drill_pause=cfg["pause"],
@@ -1885,6 +1969,127 @@ def api_drill_series_delete(did):
     return jsonify(ok=True)
 
 
+# --- Wettkampf DSB 2.53 ---------------------------------------------------------------
+_dsb_sig = None
+
+
+def dsb_signals():
+    """Kommandotöne des Wettkampfs (einmalig); START kommt vom Startsignal der Anwendung (beeper)."""
+    global _dsb_sig
+    bp = beeper()
+    with _beeper_lock:
+        if _dsb_sig is None:
+            _dsb_sig = dsbmod.Signals(bp, DATA / "sounds")
+        return _dsb_sig
+
+
+def _ds_prepare(b):
+    sight = b.get("sight", "6uhr")
+    if sight not in dsbmod.SIGHTS:
+        raise ApiError(400, "sight: unbekanntes Visierbild.")
+    probe = _bool(b.get("probe", settings["dsb_probe"]), "probe")
+    load = _range(b.get("load", settings["dsb_load"]), "load", 10, dsbmod.LOAD_S)
+    fw, fh = cam.size
+    geo = dsbmod.Geometry(_corners(b.get("corners")), fw, fh)
+    cfg = {"program": dsbmod.program(probe), "probe": probe, "sight": sight, "load": load, "attn": dsbmod.ATTN_S,
+           "count": dsbmod.COUNT, "tick": 1.0, "grace": dsbmod.GRACE_S, "sim_m": dsbmod.SIM_M, "ref_m": dsbmod.REF_M}
+    return cfg, geo, geo.check(), geo.geom()
+
+
+@app.post("/api/dsb/preview")
+def api_dsb_preview():
+    try:
+        cfg, _, chk, geom = _ds_prepare(json_body())
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e))
+    return jsonify(ok=True, cfg=cfg, check=chk, geom=geom)
+
+
+@app.post("/api/dsb/start")
+def api_dsb_start():
+    global ds, ds_result
+    try:
+        cfg, geo, chk, geom = _ds_prepare(json_body())
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    if not chk["allowed"]:
+        return jsonify(error=f"Zehn der Präzisionsscheibe nur {chk['ten_px']} px im Kamerabild (min. {dsbmod.MIN_TEN_PX} px). "
+                             "Kamera näher an die Scheibe oder höhere Auflösung."), 400
+    try:
+        sig = dsb_signals()                              # nicht unter lock: öffnet ggf. das Audiogerät
+    except Exception as e:  # noqa: BLE001
+        log.exception("Audio nicht verfügbar")
+        return jsonify(error=f"Audio nicht verfügbar ({type(e).__name__}) – Wettkampf nicht möglich."), 503
+    cfg["audio"] = sig.start_beeper.mode
+    with lock:
+        if session or sim or gm or dr or ds:
+            return jsonify(error="Session/Serie läuft bereits."), 409
+        settings.update(dsb_corners=geo.corners, dsb_probe=cfg["probe"], dsb_load=cfg["load"])
+        _flush_locked()
+        t0 = time.time()
+        uid = dsbmod.db_create(t0, cfg)
+        eng = dsbmod.Match(cfg, geo, sig, lambda key: log.info("DSB-Serie %s %s beendet", *key), ds_done)
+        ds = {"id": uid, "cfg": cfg, "geo": geo, "geom": geom, "engine": eng, "shots": [], "area": _area_of_points(geo.corners)}
+        ds_result = None
+        test_hits.clear()
+        _journal_add("dsb", uid, t0, {"cfg": cfg}, ds["shots"])
+        _mark_epoch()
+    save_settings()                          # Kalibrierung merken; ein Speicherfehler (protokolliert) stoppt den Wettkampf nicht
+    eng.start()
+    log.info("DSB 2.53 gestartet (Probe %s, LADEN %g s, Audio %s)", cfg["probe"], cfg["load"], cfg["audio"])
+    return jsonify(ok=True, id=uid, check=chk)
+
+
+@app.post("/api/dsb/stop")
+def api_dsb_stop():
+    with lock:
+        eng = ds["engine"] if ds else None
+    if not eng:
+        return jsonify(error="Kein Wettkampf aktiv."), 400
+    eng.stop()
+    eng.thread.join(2.0)                     # nicht unter lock: der Ablaufthread braucht ihn zum Abschließen
+    return jsonify(ok=True)
+
+
+@app.post("/api/dsb/result/clear")
+def api_dsb_result_clear():
+    global ds_result
+    with lock:
+        ds_result = None
+    return jsonify(ok=True)
+
+
+@app.get("/api/dsb/series")
+def api_dsb_series():
+    return jsonify(dsbmod.db_list())
+
+
+@app.get("/api/dsb/series/<int:uid>")
+def api_dsb_series_one(uid):
+    d = dsbmod.db_get(uid)
+    return jsonify(d) if d else (jsonify(error="nicht gefunden"), 404)
+
+
+@app.delete("/api/dsb/series/<int:uid>")
+def api_dsb_series_delete(uid):
+    with lock:
+        running = bool(ds and ds["id"] == uid)
+    if running:
+        return jsonify(error="Wettkampf läuft noch."), 409
+    dsbmod.db_delete(uid)
+    return jsonify(ok=True)
+
+
+@app.get("/dsb/pdf")
+def dsb_pdf():
+    tid = request.args.get("target", "prec")
+    try:
+        data = dsbmod.pdf(tid)
+    except ValueError as e:
+        return Response(str(e), 400, mimetype="text/plain; charset=utf-8")
+    name = f"lasergun_dsb_2_53_{'praezision' if tid == 'prec' else 'duell'}_4m.pdf"
+    return Response(data, mimetype="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
+
 # --- Fangschuss -------------------------------------------------------------------
 def _gm_prepare(b):
     ex = b.get("ex", settings["game_ex"])
@@ -1943,7 +2148,7 @@ def api_game_start():
     if not chk["allowed"]:
         return jsonify(error=f"Zone A nur {chk['a_px']} px (min. {wild.MIN_ZONE_PX} px). Kamera näher oder kleinere Sim-Distanz."), 400
     with lock:
-        if session or sim or gm or dr:
+        if session or sim or gm or dr or ds:
             return jsonify(error="Session/Serie läuft bereits."), 409
         settings.update(game_ex=cfg["ex"], game_real=cfg["real"], game_sim=cfg["sim_req"], game_n=cfg["n"],
                         game_corners=geo.corners)

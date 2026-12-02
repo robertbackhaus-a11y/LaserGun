@@ -15,7 +15,8 @@ from tests.support import circle_points, px_of_mm, scale_corners
 
 CENTER = px_of_mm(105.0, 148.5)                      # Kreismitte bei scale_corners()
 STATE_KEYS = {"session", "hits", "test_hits", "sim", "sim_result", "game", "game_result", "game_style", "camera",
-              "settings", "uvc", "access", "net", "camctl", "expo", "drill", "drill_result", "storage"}   # drill*: Reaktionstraining (2.2.5); storage: Speicherwarnung (2.3.0)
+              "settings", "uvc", "access", "net", "camctl", "expo", "drill", "drill_result", "storage",
+              "dsb", "dsb_result"}   # drill*: Reaktionstraining (2.2.5); storage: Speicherwarnung (2.3.0); dsb*: Wettkampf DSB 2.53
 
 
 def ring_target(r_px=100):
